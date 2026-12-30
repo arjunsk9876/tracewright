@@ -55,6 +55,49 @@ Tools still answer from the recording unless their input changed, so after chang
 
 In code: `flaky(agent, { runs, pass, times, freeze, maxCost })`.
 
+## Check
+
+The first run saves how often each input passes to `<check file>.baseline.json`, next to your check file. Commit
+it. Later runs compare with it and never change it, except to add new inputs. `--save` accepts the current results
+as the new baseline.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | not worse |
+| 1 | the agent got worse |
+| 2 | could not tell: no baseline in CI, a failed model call, or the spending limit |
+
+**Everything runs for real**, tools included, because any part may have changed. That is different from `flaky`,
+where tools answer from the recording. Tools in `freeze` never run: they answer from your latest recording of that
+input, or with `null` if there is none. A CI machine has no recordings, so if your agent needs those answers, save
+the baseline without them too: `npx tracewright check check.js --save --dir "$(mktemp -d)"`.
+
+**Luck.** An input that passes less often than before is run again, twice as many times, and judged on those runs
+alone, with the 5% rule from `flaky`. Only a drop too big to be luck fails straight away. The totals over all
+inputs are compared as well, so small drops everywhere still count. With 5 runs per input it catches big drops,
+not a slip from 100% to 90%: use a higher `--times` for that.
+
+On GitHub, with the key stored as a repository secret:
+
+```yaml
+# .github/workflows/check.yml
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx tracewright check check.js --max-cost 0.50
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+In code: `check(agent, { inputs, pass, baseline, times, freeze, maxCost })`, where `baseline` is a list of
+`{ input, passed, total }`.
+
 ## Blame
 
 Give it a good run and a bad run. It swaps one step at a time from the good run into the bad one, reruns,
@@ -66,7 +109,7 @@ are not found.
 Swapping a step makes the model calls after it run again, and they may pass by luck. So when a swap works, the
 bad run is also tried without it. If that can pass too, the step is not blamed.
 
-Reruns made by `prune`, `flaky` and `blame` are hidden from `ls`; use `ls --all` to see them.
+Reruns made by `prune`, `flaky`, `check` and `blame` are hidden from `ls`; use `ls --all` to see them.
 
 ## Your plans and costs
 

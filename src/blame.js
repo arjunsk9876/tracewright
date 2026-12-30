@@ -17,13 +17,13 @@ function mustLoad(dir, id) {
 }
 
 /** Thrown to end an experiment early; results so far still stand. */
-class LimitReached extends Error {}
+export class LimitReached extends Error {}
 
 /** A model call failed, so the experiment cannot say anything more. */
-class ModelFailed extends LimitReached {}
+export class ModelFailed extends LimitReached {}
 
 /** Counts reruns and live model spend across one experiment, and stops it at the limits. */
-function createMeter({ maxCost, maxReruns }) {
+export function createMeter({ maxCost, maxReruns }) {
   return {
     reruns: 0,
     spent: 0,
@@ -126,7 +126,7 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
   return attempt;
 }
 
-const LIMITS = { maxCost: 1, maxReruns: 200 };
+export const LIMITS = { maxCost: 1, maxReruns: 200 };
 
 export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries = 1, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, meter = createMeter({ maxCost, maxReruns }) }) {
   const [a, b] = [good, bad].map((id) => mustLoad(dir, id));
@@ -260,7 +260,7 @@ const blank = (s) => {
 };
 
 /** A model call that failed in this rerun: a bad key or a rate limit says nothing about the step. */
-const apiError = (spans) => spans.find((s) => s.kind === 'llm' && s.status === 'error')?.error?.message;
+export const apiError = (spans) => spans.find((s) => s.kind === 'llm' && s.status === 'error')?.error?.message;
 
 /** Steps keyed so the same one can be found in another run: "tool fetch_page #2". */
 /** Model and tool calls in a run. More of them after a cut means the agent worked around it. */

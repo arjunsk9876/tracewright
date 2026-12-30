@@ -11,6 +11,7 @@ It runs on your machine: no account, no dependencies, no telemetry.
 | --- | --- |
 | Which steps can I cut? | `prune` |
 | Why does it only work sometimes? Did my fix help? | `flaky` |
+| Did my change make it worse? | `check` |
 | This run was fine and that one was not. Which step broke it? | `blame` |
 | What happened in this run? | `ui`, `show`, `diff`, `search` |
 
@@ -122,6 +123,24 @@ FIXED=1 node src/cli.js flaky examples/flaky.js --times 6
 ```
 
 If the difference is small enough to be luck, it says so.
+
+## Did my change break it?
+
+`check` remembers how often your agent passes, and fails when it gets worse. Try it with the good prompt first,
+then the bad one:
+
+```bash
+FIXED=1 node src/cli.js check examples/flaky.js   # first time: saves the baseline
+node src/cli.js check examples/flaky.js
+```
+
+```
+WORSE  1 of 5 passed, was 5 of 5  How much is it for one person?
+```
+
+It exits with 1 when the agent got worse, so it can stop a bad change on GitHub too
+([how](docs/reference.md#check)). One unlucky run doesn't fail it: an input that drops is run again first.
+Tools run for real here, except the ones in `freeze`.
 
 ## One good run, one bad run
 

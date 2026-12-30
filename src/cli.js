@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { basename, resolve } from 'node:path';
+import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { trace } from './index.js';
 import { blame, flaky, prune } from './blame.js';
@@ -9,6 +9,7 @@ import { readSettings, writeSettings, configPath, monthUsage } from './plans.js'
 import { totalTokens } from './usage.js';
 import { diffRuns } from './diff.js';
 import { compareRates, lastResult, saveResult } from './history.js';
+import { check, readBaseline, writeBaseline } from './check.js';
 import { createServer } from './server.js';
 
 const USAGE = `tracewright: local debugger for LLM agent runs
@@ -22,6 +23,9 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
   tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
+  tracewright check <check.js> [options]                 did it get worse? exits 1 if so
+      --save            make these results the new baseline
+      --times <n>       runs per input (default 5)       --max-cost, --json as above
   tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
   tracewright ls [--all] [--dir <path>]                  list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
@@ -42,6 +46,7 @@ function parse(argv) {
     if (a === '--open') flags.open = true;
     else if (a === '--all') flags.all = true;
     else if (a === '--json') flags.json = true;
+    else if (a === '--save') flags.save = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
     else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
@@ -155,7 +160,7 @@ function plan(dir, [action, ...args], flags) {
   }
 }
 
-/** Runs you recorded, leaving out the reruns that prune, flaky and blame make. */
+/** Runs you recorded, leaving out the reruns that prune, flaky, check and blame make. */
 const ownRuns = (dir) => listRuns(dir).filter((r) => !r.experiment);
 
 /** A check file exports agent(input) and pass(answer, input); name, inputs, freeze are optional. */
@@ -182,13 +187,18 @@ function count(value, flag) {
   return n;
 }
 
-/** The latest finished recording of each distinct input. */
-function latestRuns(dir, check, file) {
+/** The latest finished recording of each distinct input: JSON of the input -> run id. */
+function recordingsOf(dir, check) {
   const latest = new Map();
   for (const r of ownRuns(dir).filter((r) => r.name === check.name && r.status === 'ok')) {
     const key = JSON.stringify(loadRun(dir, r.id).meta?.input ?? null);
     if (!latest.has(key)) latest.set(key, r.id);
   }
+  return latest;
+}
+
+function latestRuns(dir, check, file) {
+  const latest = recordingsOf(dir, check);
   if (!latest.size) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
   return [...latest.values()];
 }
@@ -244,6 +254,57 @@ async function runFlaky(dir, [file], flags) {
   }
   console.log(`\n${spentLine(report)}`);
   if (report.stopped) console.log(report.stopped);
+}
+
+/** Exit codes: 0 fine, 1 the agent got worse, 2 could not tell. */
+async function runCheck(dir, [file], flags) {
+  const mod = await loadCheck(file);
+  const times = flags.times === undefined ? 5 : count(flags.times, '--times');
+  if (!times) throw new Error('--times needs at least 1');
+  const baselineFile = resolve(file).replace(/\.[^./\\]+$/, '') + '.baseline.json';
+  const shown = relative(process.cwd(), baselineFile);
+  const baseline = flags.save ? null : readBaseline(baselineFile);
+  const inputs = mod.inputs ?? [undefined];
+  const known = new Set(baseline?.map((r) => JSON.stringify(r.input ?? null)));
+  // A build that quietly made its own baseline would always pass.
+  if (process.env.CI && !flags.save && inputs.some((i) => !known.has(JSON.stringify(i ?? null)))) {
+    throw new Error(`${baseline ? `${shown} is missing some inputs` : `no baseline at ${shown}`}: run  tracewright check ${file}  on your machine and commit that file`);
+  }
+  const say = flags.json ? () => {} : console.log;
+  const recordings = recordingsOf(dir, mod);
+  if (mod.freeze?.length && inputs.some((i) => !recordings.has(JSON.stringify(i ?? null)))) {
+    console.error(`note: no recording for some inputs, so there frozen tools (${mod.freeze.join(', ')}) return null`);
+  }
+  const report = await check(mod.agent, {
+    inputs, baseline, times, dir, name: mod.name, pass: mod.pass, freeze: mod.freeze, recordings,
+    onRun: (ok, id) => say(`  ${ok ? 'pass' : 'FAIL'}  ${id}`),
+    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
+  });
+
+  const fresh = report.inputs.filter((r) => r.change === 'new');
+  const save = !report.stopped && fresh.length > 0;
+  if (save) writeBaseline(baselineFile, [...(baseline ?? []), ...fresh]);
+  process.exitCode = report.worse ? 1 : report.stopped ? 2 : 0;
+  if (flags.json) return console.log(JSON.stringify(report, null, 2));
+
+  console.log('');
+  for (const { input, passed, total, before, change, failed } of report.inputs) {
+    const was = before ? `, was ${before.passed} of ${before.total}` : '';
+    const label = input === undefined ? '' : `  ${clean(typeof input === 'string' ? input : JSON.stringify(input))}`;
+    console.log(`${change === 'worse' ? 'WORSE' : change === 'new' ? 'new  ' : 'ok   '}  ${passed} of ${total} passed${was}${label}`);
+    if (change === 'unclear' && passed / total < before.passed / before.total) console.log('       lower, but could be luck');
+    if (change === 'new' && !passed) console.log('       never passes, so check cannot notice it getting worse');
+    if (failed.length) console.log(`       see one:  tracewright show ${failed[0]}`);
+  }
+  const { overall } = report;
+  if (overall?.change === 'worse' && !report.inputs.some((r) => r.change === 'worse')) {
+    console.log(`WORSE  ${overall.now.passed} of ${overall.now.total} passed over all inputs, was ${overall.before.passed} of ${overall.before.total}`);
+  }
+  console.log(`\n${spentLine(report)}`);
+  if (report.stopped) console.log(`${report.stopped}, so not every input was checked`);
+  if (save) console.log(`saved to ${shown}: commit it, later checks compare with it`);
+  else if (report.worse) console.log(`the agent got worse. If you meant that, accept it with --save`);
+  else if (!report.stopped) console.log(`not worse${overall?.change === 'better' ? ', in fact better: --save makes this the new baseline' : ''}`);
 }
 
 /** The part of a big result that was enough, for each input. */
@@ -381,6 +442,7 @@ async function main() {
   if (cmd === 'record') return record(dir, pos);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
   if (cmd === 'flaky') return runFlaky(dir, pos, flags);
+  if (cmd === 'check') return runCheck(dir, pos, flags);
   if (cmd === 'blame') return runBlame(dir, pos, flags);
 
   if (cmd === 'plan') return plan(dir, pos, flags);
@@ -429,5 +491,5 @@ try {
   await main();
 } catch (err) {
   console.error(err.message);
-  process.exit(1);
+  process.exit(process.argv[2] === 'check' ? 2 : 1); // for check, 1 means "got worse"
 }

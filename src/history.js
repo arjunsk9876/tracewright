@@ -24,9 +24,9 @@ export function saveResult(dir, name, input, { passed, total }) {
 
 /**
  * Did the pass rate really change? 'better', 'worse', 'same', or 'unclear' when a gap this size would
- * come up by chance more than 5% of the time (one-sided Fisher exact test).
+ * come up by chance more often than `level` (one-sided Fisher exact test).
  */
-export function compareRates(before, after) {
+export function compareRates(before, after, level = 0.05) {
   const gap = after.passed / after.total - before.passed / before.total;
   if (gap === 0) return 'same';
   const [low, high] = gap > 0 ? [before, after] : [after, before];
@@ -37,7 +37,7 @@ export function compareRates(before, after) {
   for (let k = high.passed; k <= Math.min(high.total, passes); k++) {
     chance += Math.exp(logChoose(high.total, k) + logChoose(low.total, passes - k) - logChoose(all, passes));
   }
-  if (chance > 0.05) return 'unclear';
+  if (chance > level) return 'unclear';
   return gap > 0 ? 'better' : 'worse';
 }
 

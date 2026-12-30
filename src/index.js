@@ -7,6 +7,7 @@ import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 
 export { blame, flaky, prune } from './blame.js';
+export { check } from './check.js';
 
 const als = new AsyncLocalStorage();
 
