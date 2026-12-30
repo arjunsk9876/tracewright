@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configure, trace, span, llm, tool, plain, wrap, blame, flaky, prune } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
+import { compareRates, lastResult, saveResult } from '../src/history.js';
 import { diffRuns } from '../src/diff.js';
 import { costOf } from '../src/usage.js';
 import { costUnderPlans } from '../src/plans.js';
@@ -617,5 +618,47 @@ test('flaky measures the pass rate and names the step that varies', async () => 
   const blocked = await flaky(agent, opts);
   assert.match(blocked.stopped, /429/);
   assert.deepEqual([blocked.inputs[0].passed.length, blocked.inputs[0].failed.length], [0, 0], 'a rate limit is not a failed run');
+  rmSync(dir, { recursive: true });
+});
+
+test('compareRates tells a real change from luck', () => {
+  const rate = (passed, total) => ({ passed, total });
+  assert.equal(compareRates(rate(1, 6), rate(6, 6)), 'better');
+  assert.equal(compareRates(rate(6, 6), rate(1, 6)), 'worse');
+  assert.equal(compareRates(rate(4, 5), rate(5, 5)), 'unclear');
+  assert.equal(compareRates(rate(3, 5), rate(6, 10)), 'same');
+  assert.equal(compareRates(rate(0, 1), rate(1, 1)), 'unclear');
+});
+
+test('flaky history remembers the last result per agent and input, and survives a damaged file', () => {
+  const dir = tmp();
+  assert.equal(lastResult(dir, 'a', 'q'), undefined);
+  saveResult(dir, 'a', 'q', { passed: 1, total: 6 });
+  saveResult(dir, 'a', { q: 2 }, { passed: 5, total: 5 });
+  saveResult(dir, 'a', 'q', { passed: 6, total: 6 });
+  assert.equal(lastResult(dir, 'a', 'q').passed, 6);
+  assert.equal(lastResult(dir, 'a', { q: 2 }).total, 5);
+  assert.equal(lastResult(dir, 'b', 'q'), undefined);
+  writeFileSync(join(dir, 'flaky.json'), '{oops');
+  assert.equal(lastResult(dir, 'a', 'q'), undefined);
+  rmSync(dir, { recursive: true });
+});
+
+test('the flaky command compares with the last time it ran', () => {
+  const dir = tmp();
+  const file = join(dir, 'check.mjs');
+  // Always wrong until FIXED is set, like an agent before and after a prompt change.
+  writeFileSync(file, `
+    export const name = 'demo';
+    export const inputs = ['q'];
+    export const agent = async () => (process.env.FIXED ? 'right' : 'wrong');
+    export const pass = (out) => out === 'right';
+  `);
+  const cli = (args, env = {}) => execFileSync(process.execPath, ['src/cli.js', ...args, '--dir', dir], { encoding: 'utf8', env: { ...process.env, ...env } });
+  cli(['record', file]);
+  assert.doesNotMatch(cli(['flaky', file]), /last time/);
+  assert.match(cli(['flaky', file], { FIXED: '1' }), /5 of 5 passed {2}q\n {2}last time 0 of 5: better/);
+  assert.match(cli(['flaky', file], { FIXED: '1' }), /last time 5 of 5: no change/);
+  assert.equal(JSON.parse(cli(['flaky', file, '--json'])).inputs[0].before.change, 'worse');
   rmSync(dir, { recursive: true });
 });

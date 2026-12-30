@@ -8,6 +8,7 @@ import { defaultDir, listRuns, loadRun, loadRuns, summarize } from './store.js';
 import { readSettings, writeSettings, configPath, monthUsage } from './plans.js';
 import { totalTokens } from './usage.js';
 import { diffRuns } from './diff.js';
+import { compareRates, lastResult, saveResult } from './history.js';
 import { createServer } from './server.js';
 
 const USAGE = `tracewright: local debugger for LLM agent runs
@@ -207,6 +208,13 @@ function printCulprit(c, indent = '') {
   console.log(`${indent}  bad:  ${said(c.bad)}\n${indent}  good: ${said(c.good)}`);
 }
 
+const CHANGES = {
+  better: 'better',
+  worse: 'worse',
+  same: 'no change',
+  unclear: 'could be luck, use a higher --times to be sure',
+};
+
 async function runFlaky(dir, [file], flags) {
   const check = await loadCheck(file);
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
@@ -217,11 +225,19 @@ async function runFlaky(dir, [file], flags) {
     onRun: (ok, id) => flags.json || console.log(`  ${ok ? 'pass' : 'FAIL'}  ${id}`),
     ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
   });
+  for (const result of report.inputs) {
+    const now = { passed: result.passed.length, total: result.passed.length + result.failed.length };
+    if (now.total < times) continue; // stopped early: not a fair result to compare or keep
+    const before = lastResult(dir, check.name, result.input);
+    if (before) result.before = { ...before, change: compareRates(before, now) };
+    saveResult(dir, check.name, result.input, now);
+  }
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   console.log('');
-  for (const { input, passed, failed, blame: found } of report.inputs) {
+  for (const { input, passed, failed, before, blame: found } of report.inputs) {
     const total = passed.length + failed.length;
     console.log(`${passed.length} of ${total} passed  ${input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input))}`);
+    if (before) console.log(`  last time ${before.passed} of ${before.total}: ${CHANGES[before.change]}`);
     if (found?.culprit) printCulprit(found.culprit, '  ');
     else if (found) console.log(`  no culprit: ${found.reason}`);
     if (failed.length) console.log(`  see one:  tracewright show ${failed[0]}`);

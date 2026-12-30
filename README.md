@@ -145,6 +145,18 @@ node src/cli.js flaky check.js --times 5
 *Same input, different result* means that step itself varies: tighten its prompt. Without that note, the step
 was given something different, so also look at what came before it. An input that always fails is reported
 as 0 passed, with nothing to compare. The check file, `freeze` and `--max-cost` work as in `prune`.
+
+**Did my fix work?** Change the prompt or the code and run `flaky` again. It compares with the last time:
+
+```
+6 of 6 passed  How much is it for one person?
+  last time 1 of 6: better
+```
+
+With few runs, a small difference is often luck. It says `better` or `worse` only when a gap that size would
+come up by chance less than 5% of the time; otherwise it says so, and a higher `--times` can settle it.
+Tools still answer from the recording unless their input changed, so after changing a tool itself, `record` again.
+
 In code: `flaky(agent, { runs, pass, times, freeze, maxCost })`.
 
 ## Blame: which step broke it?
