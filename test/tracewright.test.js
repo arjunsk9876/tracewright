@@ -326,9 +326,9 @@ test('billing is detected from the client credential and never stored', async ()
     await make({ apiKey: 'sk-ant-api03-SECRET', baseURL: 'http://localhost:4000' }).messages.create({ model: 'x' });
   }, { dir });
   const { spans } = loadRun(dir, id);
-  assert.deepEqual(spans.map((s) => s.billing), ['api', 'subscription', undefined]);
+  assert.deepEqual(spans.map((s) => s.billing), ['api', undefined, undefined]);
   assert.ok(!JSON.stringify(spans).includes('SECRET'));
-  assert.equal(costUnderPlans(spans.slice(0, 1), { anthropic: { type: 'subscription' } }).value, 0);
+  assert.equal(costUnderPlans(spans.slice(0, 1), { anthropic: { type: 'subscription' } }).value, 0, 'an API key is never covered by a plan');
   rmSync(dir, { recursive: true });
 });
 
@@ -491,5 +491,69 @@ test('reruns reuse identical calls, except between tries, and stop at the limits
   flips = 0;
   await prune(agent2, { run, dir, pass: () => true, tries: 3 });
   assert.equal(flips, 3, 'every try samples the model again');
+  rmSync(dir, { recursive: true });
+});
+
+test('wrap handles withOptions, unbound SDK helpers and messages.stream()', async () => {
+  const dir = tmp();
+  let calls = 0;
+  const reply = { role: 'assistant', content: [{ type: 'text', text: 'hi there' }], stop_reason: 'end_turn', usage: { input_tokens: 5, output_tokens: 2 } };
+  // Like the SDK: stream() needs its own create(), returns at once, and emits events later.
+  class Messages {
+    #raw() { calls++; return reply; }
+    create() { return Promise.resolve(this.#raw()); }
+    stream() {
+      const listeners = [];
+      const done = Promise.resolve().then(() => new Promise((r) => setTimeout(r, 5))).then(() => {
+        const m = this.#raw();
+        listeners.forEach(([e, f]) => e === 'text' && f('hi there', 'hi there'));
+        return m;
+      });
+      return {
+        on(e, f) { listeners.push([e, f]); return this; },
+        finalMessage: () => done,
+        async *[Symbol.asyncIterator]() { await done; yield { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hi there' } }; },
+      };
+    }
+  }
+  class Client { messages = new Messages(); withOptions() { return new Client(); } }
+  const client = wrap(new Client());
+  const uses = {
+    options: async () => (await client.withOptions({}).messages.create({})).content[0].text,
+    finalText: () => client.messages.stream({}).finalText(),
+    iterate: async () => (await collect(client.messages.stream({})))[0].delta.text,
+    events: async () => { let t = ''; await client.messages.stream({}).on('text', (d) => (t += d)).done(); return t; },
+  };
+  for (const [name, use] of Object.entries(uses)) {
+    let id;
+    assert.equal(await trace(name, (h) => ((id = h.id), use()), { dir }), 'hi there', name);
+    const { spans } = loadRun(dir, id);
+    assert.deepEqual([spans.length, spans[0].status, spans[0].usage], [1, 'ok', { input: 5, output: 2 }], name);
+    calls = 0;
+    assert.equal(await trace(name, use, { dir, replay: id }), 'hi there', `${name} replayed`);
+    assert.equal(calls, 0, `${name} replay makes no call`);
+  }
+  rmSync(dir, { recursive: true });
+});
+
+test('prune empties a model reply without breaking its shape, and separates API errors', async () => {
+  const dir = tmp();
+  let down = false;
+  const client = wrap({ messages: { create: async ({ ask }) => {
+    if (down && ask !== 'plan') throw new Error('429 rate limited');
+    return { content: [{ type: 'text', text: `re: ${ask}` }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } };
+  } } });
+  const say = async (ask) => (await client.messages.create({ ask })).content.find((b) => b.type === 'text').text;
+  const agent = async () => { await say('chatter'); return say('answer'); };
+  const runs = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { runs, dir, pass: (out) => out === 're: answer' });
+  assert.deepEqual([report.removable.map((s) => s.key), report.needed.map((s) => s.key)], [['llm messages.create #1'], ['llm messages.create #2']]);
+
+  const chained = async () => say(await say('plan'));
+  const [run] = await recordAll(dir, chained, [1]);
+  down = true;
+  const blocked = await prune(chained, { run, dir, pass: (out) => out.startsWith('re:') });
+  assert.match(blocked.untested[0].error, /429/);
+  assert.ok(!blocked.needed.some((s) => s.key.endsWith('#1')), 'a rate limit is not proof the step is needed');
   rmSync(dir, { recursive: true });
 });

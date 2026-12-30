@@ -220,7 +220,7 @@ function describeStep(s) {
   if (s.verdict === 'too big') return `${name}: ${Math.max(1, Math.round(s.used * 100))}% of its result was enough`;
   if (s.verdict === 'cheaper ok') return `${name}: ${s.to} instead of ${s.from}`;
   if (s.verdict === 'needs more') return `${name}: ${s.to} is not enough`;
-  if (s.verdict === 'error') return `${name}: ${s.to} failed: ${clean(s.error ?? 'unknown error').slice(0, 100)}`;
+  if (s.verdict === 'error') return `${name}: ${s.to ?? 'a model call'} failed: ${clean(s.error ?? 'unknown error').slice(0, 100)}`;
   return name;
 }
 

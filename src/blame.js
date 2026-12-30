@@ -118,12 +118,38 @@ function empty(v) {
   return null;
 }
 
-const blank = (s) => ({
-  kind: s.kind,
-  name: s.name,
-  output: empty(s.output),
-  ...(s.stream ? { stream: true, chunks: [], ...(s.final !== undefined ? { final: empty(s.final) } : {}) } : {}),
-});
+/**
+ * A model reply that says nothing. Ids, roles and stop reasons stay, so code that reads the reply
+ * still works; text goes, and so do requests to call tools.
+ */
+function silent(v) {
+  if (!v || typeof v !== 'object') return empty(v);
+  const walk = (x, key) => {
+    if (typeof x === 'string') return ['text', 'content', 'output_text', 'arguments'].includes(key) ? '' : x;
+    if (Array.isArray(x)) {
+      return x.filter((i) => !['tool_use', 'function_call', 'thinking', 'redacted_thinking'].includes(i?.type)).map((i) => walk(i));
+    }
+    if (!x || typeof x !== 'object') return x;
+    const out = Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'tool_calls').map(([k, i]) => [k, walk(i, k)]));
+    if (out.stop_reason === 'tool_use') out.stop_reason = 'end_turn';
+    if (out.finish_reason === 'tool_calls') out.finish_reason = 'stop';
+    return out;
+  };
+  return walk(v);
+}
+
+const blank = (s) => {
+  const nothing = s.kind === 'llm' ? silent : empty;
+  return {
+    kind: s.kind,
+    name: s.name,
+    output: nothing(s.output),
+    ...(s.stream ? { stream: true, chunks: [], ...(s.final !== undefined ? { final: nothing(s.final) } : {}) } : {}),
+  };
+};
+
+/** A model call that failed in this rerun: a bad key or a rate limit says nothing about the step. */
+const apiError = (spans) => spans.find((s) => s.kind === 'llm' && s.status === 'error')?.error?.message;
 
 /** Steps keyed so the same one can be found in another run: "tool fetch_page #2". */
 function byKey(run) {
@@ -282,9 +308,12 @@ export async function prune(agent, {
         results.push({ c, s, next, id: last.id });
       }
       const step = describe(key, uses[0]);
-      onStep?.({ ...step, verdict: last.ok ? 'not needed' : last.unreached ? 'untested' : 'needed' });
+      const error = last.ok ? undefined : apiError(last.spans);
+      const verdict = last.ok ? 'not needed' : error ? 'error' : last.unreached ? 'untested' : 'needed';
+      onStep?.({ ...step, verdict, error });
       if (!last.ok) {
-        (last.unreached ? untested : needed).push(step);
+        if (verdict === 'needed') needed.push(step);
+        else untested.push({ ...step, ...(error ? { error } : {}) });
         continue;
       }
       for (const { c, s, next, id } of results) {
@@ -339,8 +368,8 @@ export async function prune(agent, {
         const step = { ...describe(key, uses[0]), from: first.model, to: model };
         if (!last.ok) {
           // An API error (bad key, unknown model, rate limit) says nothing about quality.
-          const failed = last.spans.find((x) => x.remodeled && x.status === 'error');
-          onStep?.({ ...step, verdict: failed ? 'error' : 'needs more', error: failed?.error?.message });
+          const error = apiError(last.spans);
+          onStep?.({ ...step, verdict: error ? 'error' : 'needs more', error });
           continue;
         }
         for (const { c, s, last: r } of results) {
@@ -357,7 +386,10 @@ export async function prune(agent, {
 
   try {
     for (const c of cases) {
-      if (!(await c.attempt({})).ok) return report({ reason: `run ${c.base.id} does not pass when rerun unchanged` });
+      const first = await c.attempt({});
+      if (first.ok) continue;
+      const why = apiError(first.spans) ?? first.error?.message;
+      return report({ reason: `run ${c.base.id} does not pass when rerun unchanged${why ? `: ${why}` : ''}` });
     }
     await stage('drop', dropSteps);
     if (trim) await stage('trim', trimSteps);

@@ -27,9 +27,12 @@ await trace('my-agent', async () => {
 });
 ```
 
-`messages.create`, `beta.messages.create`, `chat.completions.create` and `responses.create` are recorded,
-streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
-a plain promise, so `.withResponse()` is only available outside one.
+Recorded: `messages.create`, `messages.parse` and `messages.stream` (also under `beta`), and OpenAI's
+`chat.completions.create` and `responses.create`, streaming included. The SDK's tool runner and OpenAI's
+`.stream()` helpers work but are not recorded. Inside a trace, `create` returns a plain promise, so
+`.withResponse()` is only available outside one.
+
+Checked against `@anthropic-ai/sdk` 1.25.0 with a local stand-in for the API. The OpenAI SDK is not yet tested.
 
 ## Prune: what can your agent do without?
 
@@ -95,6 +98,18 @@ Options: `--models a,b`, `--tries n`, `--max-cost usd`, `--run id`, `--no-trim`,
 `prune(agent, { runs, pass, freeze, models, tries, maxCost })`. The agent is called with the `meta.input`
 you recorded: `trace(name, () => agent(input), { meta: { input } })`.
 
+### On a real model
+
+[examples/real/support.js](examples/real/support.js) is a small support agent on Claude. It makes paid API
+calls; `--max-cost` limits what prune spends.
+
+```bash
+cd examples/real && npm install
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+node ../../src/cli.js record support.js
+node ../../src/cli.js prune support.js --max-cost 0.50
+```
+
 ## Blame: which step broke it?
 
 Give it a good run and a bad run. It swaps one step at a time from the good run into the bad one, reruns,
@@ -118,9 +133,9 @@ Claude models are priced automatically from Anthropic's list prices. For others,
 node src/cli.js plan price my-model 3 15     # USD per 1M input / output tokens
 ```
 
-With `wrap(client)`, how each call is billed is read from the client's credential (API key or Claude
-plan token; only the prefix is checked, the key is never stored). Set it by hand only for calls made
-without `wrap`, or to add a budget:
+With `wrap(client)`, how each call is billed is read from the client's credential: an API key means pay per
+token (only its prefix is checked, the key is never stored). Sign-in tokens can belong to a pay-per-use
+account or a plan, so those count as pay per token unless you say otherwise. You can also set a budget:
 
 ```bash
 node src/cli.js plan set anthropic api --budget 20          # shows when you are over

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendEvent, defaultDir, loadRun } from './store.js';
-import { createCollector, wrapStream, replayStream, isStream } from './stream.js';
+import { createCollector, wrapStream, replayStream, pendingStream, isStream } from './stream.js';
 import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
@@ -349,7 +349,11 @@ export async function trace(name, fn, opts = {}) {
 }
 
 // Client methods that make a model call.
-export const MODEL_CALLS = new Set(['messages.create', 'beta.messages.create', 'chat.completions.create', 'responses.create']);
+const CREATE_CALLS = [
+  'messages.create', 'messages.parse', 'beta.messages.create', 'beta.messages.parse', 'chat.completions.create', 'responses.create',
+];
+const STREAM_CALLS = new Set(['messages.stream', 'beta.messages.stream']);
+export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS]);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
 /**
@@ -363,21 +367,24 @@ export function wrap(client, path = '', billing = billingOf(client)) {
       const value = Reflect.get(target, prop, target);
       if (typeof prop !== 'string') return value;
       const full = path ? `${path}.${prop}` : prop;
-      if (typeof value === 'function' && MODEL_CALLS.has(full)) {
+      if (typeof value === 'function') {
+        if (full === 'withOptions') return (...args) => wrap(value.apply(target, args));
+        // Bound to the real object: SDK helpers call each other and must not go through the proxy.
+        if (!MODEL_CALLS.has(full)) return value.bind(target);
         return (...args) => {
           // Untraced, keep the SDK's own return type (it has extras like withResponse()).
           if (!als.getStore()) return value.apply(target, args);
           // Only the request body is recorded: per-request options can carry credentials.
-          return span('llm', full, () => value.apply(target, args), {
+          const result = span('llm', full, () => value.apply(target, args), {
             input: [args[0]],
             model: args[0]?.model,
             billing,
             withModel: (model) => () => value.apply(target, [{ ...args[0], model }, ...args.slice(1)]),
           });
+          return STREAM_CALLS.has(full) ? pendingStream(result) : result;
         };
       }
-      if (value && typeof value === 'object' && NAMESPACES.has(full)) return wrap(value, full, billing);
-      return typeof value === 'function' && !path ? value.bind(target) : value;
+      return value && typeof value === 'object' && NAMESPACES.has(full) ? wrap(value, full, billing) : value;
     },
   });
 }

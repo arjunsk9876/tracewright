@@ -112,3 +112,43 @@ export function replayStream(prior) {
   }
   return out;
 }
+
+const textIn = (message) => (message?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+
+/**
+ * Anthropic's messages.stream() returns its stream right away, but whether to call the API or serve a
+ * recording is decided asynchronously. This stands in until then. `ready` resolves to the real
+ * (recorded) stream or to a replayed one.
+ */
+export function pendingStream(ready) {
+  ready.catch(() => {}); // reported by whichever method the caller uses
+  const attached = [];
+  let final = null;
+  const finalMessage = () => (final ??= (async () => {
+    const stream = await ready;
+    await Promise.all(attached);
+    return stream.finalMessage();
+  })());
+  const out = {
+    finalMessage,
+    finalText: async () => textIn(await finalMessage()),
+    done: async () => void (await finalMessage()),
+    abort: () => void ready.then((s) => s.abort?.(), () => {}),
+    on(event, listener) {
+      attached.push(ready.then(async (stream) => {
+        if (typeof stream.on === 'function') return void stream.on(event, listener);
+        // A recording has no live events; give the common ones once, with the whole result.
+        const message = await stream.finalMessage();
+        if (event === 'text') listener(textIn(message), textIn(message));
+        else if (event === 'message' || event === 'finalMessage') listener(message);
+        else if (event === 'finalText') listener(textIn(message));
+        else if (event === 'end') listener();
+      }, (err) => void (event === 'error' && listener(err))));
+      return out;
+    },
+    async *[Symbol.asyncIterator]() {
+      yield* await ready;
+    },
+  };
+  return out;
+}
