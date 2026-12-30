@@ -1,3 +1,5 @@
+import { listPrice } from './prices.js';
+
 /**
  * Normalize provider usage objects to { input, output, cacheRead?, cacheWrite? },
  * where `input` counts only uncached tokens.
@@ -24,8 +26,9 @@ export const totalTokens = (u) =>
   u ? (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0) : 0;
 
 export function costOf(prices, model, usage) {
-  const p = model && prices[model];
-  if (!p || !usage) return null;
+  if (!model || !usage) return null;
+  const p = prices[model] ?? listPrice(model, usage);
+  if (!p) return null;
   const input = p.input || 0;
   return (
     usage.input * input +

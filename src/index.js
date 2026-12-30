@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendEvent, defaultDir, loadRun } from './store.js';
 import { createCollector, wrapStream, replayStream, isStream } from './stream.js';
 import { normUsage, costOf } from './usage.js';
+import { readSettings } from './plans.js';
 
 const als = new AsyncLocalStorage();
 
@@ -165,7 +166,7 @@ export async function span(kind, name, fn, opts = {}) {
     rec.status = status;
     rec.end = Date.now();
     rec.endSeq = run.seq;
-    if (kind === 'llm') rec.cost = costOf(config.prices, rec.model, rec.usage);
+    if (kind === 'llm') rec.cost = costOf({ ...run.prices, ...config.prices }, rec.model, rec.usage);
     if (Object.keys(attrs).length) rec.attrs = attrs;
     // The input is already on disk in span_start.
     const { input, ...done } = rec;
@@ -243,7 +244,7 @@ export async function trace(name, fn, opts = {}) {
       matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay, override: opts.override || {}, open: new Set() };
+  const run = { id, dir, seq: 0, replay, override: opts.override || {}, open: new Set(), prices: readSettings().prices };
   appendEvent(dir, id, {
     t: 'run',
     id,

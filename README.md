@@ -31,6 +31,26 @@ await trace('my-agent', async () => {
 streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
 a plain promise, so `.withResponse()` is only available outside one.
 
+## Your plans and costs
+
+Claude models are priced automatically from Anthropic's list prices. For others, add a price once:
+
+```bash
+node src/cli.js plan price my-model 3 15     # USD per 1M input / output tokens
+```
+
+Tell tracewright how you pay and costs follow:
+
+```bash
+node src/cli.js plan set anthropic api --budget 20          # shows when you are over
+node src/cli.js plan set openai subscription --monthly 20   # shown as covered by the plan
+node src/cli.js plan                                        # this month's use
+```
+
+Settings live in `~/.tracewright/config.json`. Nothing is read from your provider accounts.
+A chat subscription does not pay for API-key calls: use `subscription` only for agents that run on the plan itself.
+Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode and regional pricing are not applied.
+
 ## Instrument your agent
 
 ```js

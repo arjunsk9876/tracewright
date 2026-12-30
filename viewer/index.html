@@ -113,7 +113,7 @@ function renderRuns() {
           r.status !== 'ok' && h('span', { class: 'tag' + (r.status === 'error' ? ' err' : '') }, r.status)),
         h('div', { class: 'sub mono' }, r.id),
         h('div', { class: 'sub' }, h('span', null, ms(r.duration)), h('span', null, `${r.spans} spans`),
-          h('span', null, `${r.tokens} tok`), h('span', null, usd(r.cost)), r.errors ? h('span', null, `${r.errors} err`) : null)),
+          h('span', null, `${r.tokens} tok`), h('span', null, r.costLabel), r.errors ? h('span', null, `${r.errors} err`) : null)),
     ),
   );
   if (!state.runs.length) box.append(h('div', { class: 'empty' }, 'No runs yet.'));
@@ -147,7 +147,7 @@ function renderMain() {
     ...others.map((r) => h('option', { value: r.id, ...(r.id === state.cmp ? { selected: '' } : {}) }, `${r.name} · ${r.id}`)));
   const head = h('div', { class: 'head' },
     h('h2', null, run.name, run.replayOf && h('span', { class: 'tag rep' }, `replay of ${run.replayOf} from ${run.from ?? 'end'}`)),
-    sum && statChip('duration', ms(sum.duration)), sum && statChip('tokens', sum.tokens), sum && statChip('cost', usd(sum.cost)),
+    sum && statChip('duration', ms(sum.duration)), sum && statChip('tokens', sum.tokens), sum && statChip('cost', sum.costLabel),
     statChip('spans', run.spans.length), h('div', { class: 'spacer' }), sel);
   const kids = [head];
   if (run.error) kids.push(h('div', { class: 'banner', style: 'border-color:var(--err)' }, `Run failed: ${run.error.message || json(run.error)}`));
@@ -208,7 +208,7 @@ function renderDiff() {
   const A = d.totals.a, B = d.totals.b;
   const banner = h('div', { class: 'banner' },
     d.firstDivergence < 0 ? 'Runs are identical step for step.' : `First divergence at row ${d.firstDivergence}. `,
-    ` Tokens ${A.tokens} → ${B.tokens}, cost ${usd(A.cost)} → ${usd(B.cost)}, time ${ms(A.duration)} → ${ms(B.duration)}.`);
+    ` Tokens ${A.tokens} → ${B.tokens}, cost ${A.costLabel} → ${B.costLabel}, time ${ms(A.duration)} → ${ms(B.duration)}.`);
   const sym = { same: '·', changed: '~', added: '+', removed: '−' };
   const rows = d.rows.map((r, i) => {
     const s = r.b || r.a;

@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { configure, trace, span, llm, tool, plain, wrap } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
+import { costOf } from '../src/usage.js';
+import { costUnderPlans } from '../src/plans.js';
 import { createServer } from '../src/server.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'tracewright-'));
@@ -292,4 +294,23 @@ test('override swaps one result and only dependent steps run live', async () => 
   assert.deepEqual(calls, ['use']);
   assert.equal(loadRun(dir, second).spans[0].overridden, true);
   rmSync(dir, { recursive: true });
+});
+
+test('Claude models are priced without configuration', () => {
+  const usage = { input: 1_000_000, output: 0 };
+  assert.equal(costOf({}, 'claude-sonnet-5-6', usage), 2);
+  assert.equal(costOf({}, 'claude-haiku-4-5-20251001', usage), 1);
+  assert.equal(costOf({}, 'claude-haiku-5-5', usage), 0.5);
+  assert.equal(costOf({}, 'claude-haiku-5-5', { input: 1000, output: 0 }), 0.0001);
+  assert.equal(costOf({}, 'unknown-model', usage), null);
+});
+
+test('plans decide what a run costs you', () => {
+  const spans = [
+    { kind: 'llm', model: 'claude-x', usage: {}, cost: 1 },
+    { kind: 'llm', model: 'gpt-x', usage: {}, cost: 2 },
+  ];
+  assert.equal(costUnderPlans(spans, {}).label, '$3.00');
+  assert.equal(costUnderPlans(spans, { anthropic: { type: 'subscription' } }).label, '$2.00 + plan ($1.00 api)');
+  assert.equal(costUnderPlans(spans.slice(0, 1), { anthropic: { type: 'subscription' } }).label, 'plan ($1.00 api)');
 });

@@ -1,6 +1,7 @@
 import { mkdirSync, appendFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { totalTokens } from './usage.js';
+import { readSettings, costUnderPlans } from './plans.js';
 
 export const ID_RE = /^[\w.-]+$/;
 
@@ -82,7 +83,7 @@ function isAlive(pid) {
   }
 }
 
-export function summarize(run) {
+export function summarize(run, plans = readSettings().plans) {
   let tokens = 0;
   let cost = 0;
   let hasCost = false;
@@ -109,17 +110,24 @@ export function summarize(run) {
     tokens,
     cost: hasCost ? cost : null,
     errors,
+    costLabel: costUnderPlans(run.spans, plans).label,
   };
 }
 
 /** List run summaries, newest first. */
 export function listRuns(dir) {
+  const { plans } = readSettings();
+  return loadRuns(dir)
+    .map((run) => summarize(run, plans))
+    .sort((a, b) => b.start - a.start);
+}
+
+/** Every run in full. */
+export function loadRuns(dir) {
   const d = runsDir(dir);
   if (!existsSync(d)) return [];
   return readdirSync(d)
     .filter((f) => f.endsWith('.jsonl'))
     .map((f) => loadRun(dir, f.slice(0, -'.jsonl'.length)))
-    .filter(Boolean)
-    .map(summarize)
-    .sort((a, b) => b.start - a.start);
+    .filter(Boolean);
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
-import { defaultDir, listRuns, loadRun, summarize } from './store.js';
+import { defaultDir, listRuns, loadRun, loadRuns, summarize } from './store.js';
+import { readSettings, writeSettings, configPath, monthUsage } from './plans.js';
 import { totalTokens } from './usage.js';
 import { diffRuns } from './diff.js';
 import { createServer } from './server.js';
@@ -12,6 +13,10 @@ const USAGE = `tracewright: local debugger for LLM agent runs
   tracewright ls [--dir <path>]                          list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
   tracewright search <text> [--dir <path>]               find steps mentioning text
+  tracewright plan                                       your LLM plans and this month's use
+  tracewright plan set <provider> subscription|api [--name <n>] [--monthly <usd>] [--budget <usd>]
+  tracewright plan rm <provider>
+  tracewright plan price <model> <input> <output>        USD per 1M tokens
   tracewright diff <runA> <runB> [--dir <path>]          compare two runs
 
 Traces live in ./.tracewright (override with --dir or TRACEWRIGHT_DIR).`;
@@ -22,7 +27,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--open') flags.open = true;
-    else if (a === '--dir' || a === '--port' || a === '--step') flags[a.slice(2)] = argv[++i];
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -39,7 +44,7 @@ const pretty = (v) => JSON.stringify(v, null, 2).replace(/[\u007f-\u009f]/g, ' '
 function printTimeline(run) {
   const sum = summarize(run);
   console.log(`${clean(run.name)}  ${run.id}  ${sum.status}`);
-  console.log(`${ms(sum.duration)}  ${sum.tokens} tok  ${usd(sum.cost)}\n`);
+  console.log(`${ms(sum.duration)}  ${sum.tokens} tok  ${sum.costLabel}\n`);
   const depth = new Map();
   const rows = run.spans.map((s) => {
     const d = depth.has(s.parent) ? depth.get(s.parent) + 1 : 0;
@@ -76,6 +81,61 @@ function printStep(run, seq) {
     if (s[key] !== undefined) console.log(`\n${key}:\n${pretty(s[key])}`);
   }
   console.log(`\nreplay from here:\n  trace(${JSON.stringify(run.name)}, agent, { replay: '${run.id}', from: ${s.seq} })`);
+}
+
+function money(text, what) {
+  const n = Number(text);
+  if (text === undefined || !Number.isFinite(n) || n < 0) throw new Error(`${what} must be a number of USD`);
+  return n;
+}
+
+function plan(dir, [action, ...args], flags) {
+  const settings = readSettings();
+  if (action === 'set') {
+    const [provider, type] = args;
+    if (!provider || !['subscription', 'api'].includes(type)) throw new Error('plan set <provider> subscription|api');
+    settings.plans[provider] = {
+      type,
+      ...(flags.name ? { name: flags.name } : {}),
+      ...(flags.monthly !== undefined ? { monthly: money(flags.monthly, '--monthly') } : {}),
+      ...(flags.budget !== undefined ? { budget: money(flags.budget, '--budget') } : {}),
+    };
+    writeSettings(settings);
+    console.log(`saved ${provider} ${type} to ${configPath()}`);
+    if (type === 'subscription') {
+      console.log('note: calls made with an API key are billed per token even if you subscribe.\nUse subscription only if your agent runs on the plan itself.');
+    }
+    return;
+  }
+  if (action === 'rm') {
+    delete settings.plans[args[0]];
+    writeSettings(settings);
+    return console.log(`removed ${args[0]}`);
+  }
+  if (action === 'price') {
+    const [model, input, output] = args;
+    if (!model) throw new Error('plan price <model> <input> <output>');
+    settings.prices[model] = { input: money(input, 'input'), output: money(output, 'output') };
+    writeSettings(settings);
+    return console.log(`saved price for ${model} (applies to new runs)`);
+  }
+  if (action !== undefined) throw new Error(`unknown plan action "${action}"`);
+
+  const used = monthUsage(loadRuns(dir));
+  const providers = [...new Set([...Object.keys(settings.plans), ...Object.keys(used)])];
+  if (!providers.length) return console.log('no plans yet, e.g.: tracewright plan set anthropic api --budget 20');
+  console.log(`this month, runs in ${dir}\n`);
+  for (const name of providers) {
+    const p = settings.plans[name];
+    const u = used[name] ?? { calls: 0, tokens: 0, cost: 0 };
+    const what = !p ? 'no plan set'
+      : [p.name, p.type, p.monthly !== undefined && `${usd(p.monthly)}/month`, p.budget !== undefined && `budget ${usd(p.budget)}`].filter(Boolean).join(', ');
+    console.log(`${clean(name)}: ${clean(what)}`);
+    console.log(`  ${u.calls} calls  ${u.tokens} tok  ${usd(u.cost)} at API price`);
+    if (p?.type === 'api' && p.budget !== undefined) {
+      console.log(u.cost > p.budget ? `  OVER BUDGET by ${usd(u.cost - p.budget)}` : `  ${usd(p.budget - u.cost)} of budget left`);
+    }
+  }
 }
 
 function search(dir, text) {
@@ -118,7 +178,7 @@ function main() {
     for (const r of runs) {
       console.log(
         [r.id.padEnd(18), r.status.padEnd(11), String(r.spans).padStart(3) + ' spans', ms(r.duration).padStart(8),
-         String(r.tokens).padStart(7) + ' tok', usd(r.cost).padStart(8), r.name].join('  '),
+         String(r.tokens).padStart(7) + ' tok', r.costLabel.padStart(8), r.name].join('  '),
       );
     }
     return;
@@ -131,6 +191,8 @@ function main() {
     if (!run) throw new Error(`run not found: ${id}`);
     return flags.step === undefined ? printTimeline(run) : printStep(run, flags.step);
   }
+
+  if (cmd === 'plan') return plan(dir, pos, flags);
 
   if (cmd === 'search') {
     if (!pos.length) throw new Error('search needs some text');
@@ -150,7 +212,7 @@ function main() {
     console.log(
       d.firstDivergence < 0 ? '\nruns are identical' : `\nfirst divergence at row ${d.firstDivergence}`,
     );
-    console.log(`tokens ${d.totals.a.tokens} -> ${d.totals.b.tokens}   cost ${usd(d.totals.a.cost)} -> ${usd(d.totals.b.cost)}`);
+    console.log(`tokens ${d.totals.a.tokens} -> ${d.totals.b.tokens}   cost ${d.totals.a.costLabel} -> ${d.totals.b.costLabel}`);
     return;
   }
 
