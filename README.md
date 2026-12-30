@@ -32,6 +32,8 @@ node src/cli.js prune examples/agent.js
   needed       llm messages.create #2
   trimming     tool search_docs: finding how much of its result is used
   too big      tool search_docs: 1% of its result was enough
+               What does Team cost?  -> The Team plan is $50 a month.
+               How much is Pro?  -> The Pro plan is $20 a month.
   cheaper ok   llm messages.create: claude-haiku-5-5 instead of claude-sonnet-5-6
   needs more   llm messages.create #2: claude-haiku-5-5 is not enough
   final check  6 fresh runs with all cuts

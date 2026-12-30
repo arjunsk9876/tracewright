@@ -246,6 +246,15 @@ async function runFlaky(dir, [file], flags) {
   if (report.stopped) console.log(report.stopped);
 }
 
+/** The part of a big result that was enough, for each input. */
+function printEnough(s) {
+  for (const { input, output } of s.enough) {
+    const text = clean(typeof output === 'string' ? output : JSON.stringify(output)).replace(/\s+/g, ' ').trim();
+    const label = input === undefined ? '' : `${clean(typeof input === 'string' ? input : JSON.stringify(input)).slice(0, 60)}  `;
+    console.log(`               ${label}-> ${text.length > 160 ? `${text.slice(0, 160)}...` : text || '(nothing)'}`);
+  }
+}
+
 async function runPrune(dir, [file], flags) {
   const check = await loadCheck(file);
   const runs = flags.runs ?? latestRuns(dir, check, file);
@@ -257,7 +266,10 @@ async function runPrune(dir, [file], flags) {
     models: flags.models?.split(',') ?? check.models,
     ...(flags.confirm !== undefined ? { confirm: count(flags.confirm, '--confirm') } : {}),
     ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
-    onStep: (s) => say(`  ${(s.repeated ? 'repeated' : s.verdict).padEnd(11)}  ${describeStep(s)}`),
+    onStep: (s) => {
+      say(`  ${(s.repeated ? 'repeated' : s.verdict).padEnd(11)}  ${describeStep(s)}`);
+      if (s.verdict === 'too big' && !flags.json) printEnough(s);
+    },
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   if (report.reason) return console.log(report.reason);

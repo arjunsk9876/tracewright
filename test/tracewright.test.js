@@ -662,3 +662,14 @@ test('the flaky command compares with the last time it ran', () => {
   assert.equal(JSON.parse(cli(['flaky', file, '--json'])).inputs[0].before.change, 'worse');
   rmSync(dir, { recursive: true });
 });
+
+test('prune reports which part of a big result was enough, for each input', async () => {
+  const dir = tmp();
+  const facts = Array.from({ length: 40 }, (_, i) => `Fact ${i} is about something else.`);
+  const read = tool('read', async () => [...facts, 'Pro is $24.', ...facts, 'Team is $58.'].join('\n'));
+  const agent = async (plan) => (await read()).match(new RegExp(`${plan} is (\\$\\d+)`))?.[1] ?? 'unknown';
+  const runs = await recordAll(dir, agent, ['Pro', 'Team']);
+  const report = await prune(agent, { runs, dir, pass: (out, plan) => out === { Pro: '$24', Team: '$58' }[plan] });
+  assert.deepEqual(report.trimmed[0].enough.map((e) => [e.input, e.output.trim()]), [['Pro', 'Pro is $24.'], ['Team', 'Team is $58.']]);
+  rmSync(dir, { recursive: true });
+});

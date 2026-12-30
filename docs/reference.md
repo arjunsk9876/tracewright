@@ -19,7 +19,8 @@ go over by one rerun. Calls to models without a known price are counted but not 
 - **Reruns execute your tools.** Put anything that sends, pays, writes or deletes in `freeze`, and wrap
   it with `tool()`: code that is not traced cannot be frozen.
 - **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
-- **Trim savings are a ceiling.** They show how much of a result went unused, not which part to cut next time.
+- **Trim savings are a ceiling.** Prune shows the part of each result that was enough, for each input. Other inputs
+  will need other parts, so use it to make a tool return less (only matching lines, fewer fields), not as a fixed cut.
 - **Models vary.** While searching, one pass is enough and recorded replies are reused. At the end, all cuts
   together are run 3 times per input with every model call made again (`--confirm n`), and the pass count is
   reported. If any fail, the original agent is run as often for comparison. Use `--tries 3` for a stricter search.

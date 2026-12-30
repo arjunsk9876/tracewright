@@ -356,7 +356,8 @@ async function trimStep(c, s) {
   await reduce(0, mid);
   await reduce(mid, parts.length);
   const size = (x) => JSON.stringify(x).length;
-  return size(build(parts.filter((_, i) => kept[i]))) / size(s.output);
+  const enough = build(parts.filter((_, i) => kept[i]));
+  return { ratio: size(enough) / size(s.output), enough };
 }
 
 /**
@@ -465,14 +466,17 @@ export async function prune(agent, {
         u.s.kind !== 'llm' && !u.s.stream && isLeaf(u) && JSON.stringify(u.s.output).length >= TRIM_MIN_CHARS);
       if (uses.length) onStep?.({ ...describe(key, uses[0]), verdict: 'trimming' });
       const ratios = [];
+      const enough = []; // per input, the part of the result that still gave a passing answer
       for (const { c, s } of uses) {
-        const ratio = await trimStep(c, s);
-        if (ratio !== null) ratios.push(ratio);
+        const found = await trimStep(c, s);
+        if (!found) continue;
+        ratios.push(found.ratio);
+        enough.push({ input: c.base.meta?.input, output: found.enough });
       }
       // The input that needs the most decides.
       const used = Math.max(...ratios);
       if (!ratios.length || used > 0.8) continue;
-      const step = { ...describe(key, uses[0]), used };
+      const step = { ...describe(key, uses[0]), used, enough };
       trimmed.push(step);
       onStep?.({ ...step, verdict: 'too big' });
     }
