@@ -109,7 +109,7 @@ function renderRuns() {
     ...state.runs.map((r) =>
       h('div', { class: 'run' + (r.id === state.id ? ' sel' : ''), onclick: () => { state.cmp = ''; loadRun(r.id); } },
         h('div', { class: 'top' }, h('span', { class: 'name' }, r.name),
-          r.replayOf && h('span', { class: 'tag' }, 'replay'),
+          r.replayOf && h('span', { class: 'tag' }, r.experiment ?? 'replay'),
           r.status !== 'ok' && h('span', { class: 'tag' + (r.status === 'error' ? ' err' : '') }, r.status)),
         h('div', { class: 'sub mono' }, r.id),
         h('div', { class: 'sub' }, h('span', null, ms(r.duration)), h('span', null, `${r.spans} spans`),

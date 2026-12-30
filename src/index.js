@@ -152,6 +152,16 @@ export async function span(kind, name, fn, opts = {}) {
     return stream ? replayStream(from) : structuredClone(output);
   }
 
+  // Frozen: never executed, whatever its input. Answers from the recording, matched by occurrence.
+  if (run.freeze.has(name)) {
+    const nth = run.frozen.get(name) ?? 0;
+    run.frozen.set(name, nth + 1);
+    const recorded = run.replay?.spans.filter((s) => s.kind === kind && s.name === name)[nth];
+    const output = recorded?.output ?? null;
+    appendEvent(run.dir, run.id, { ...rec, output, status: 'ok', end: rec.start, endSeq: run.seq, replayed: true });
+    return recorded?.stream ? replayStream(recorded) : structuredClone(output);
+  }
+
   // Override: the caller supplies this step's result; nothing runs.
   if (Object.hasOwn(run.override, seq)) {
     // Skip the numbers its children used, so later steps still line up.
@@ -264,7 +274,7 @@ export async function trace(name, fn, opts = {}) {
       matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay, override: opts.override || {}, swap: opts.swap || {}, whatIf: Boolean(opts.override || opts.swap), open: new Set(), prices: readSettings().prices };
+  const run = { id, dir, seq: 0, replay, override: opts.override || {}, swap: opts.swap || {}, freeze: new Set(opts.freeze), frozen: new Map(), whatIf: Boolean(opts.override || opts.swap), open: new Set(), prices: readSettings().prices };
   appendEvent(dir, id, {
     t: 'run',
     id,
@@ -316,6 +326,9 @@ export function wrap(client, path = '', billing = billingOf(client)) {
     },
   });
 }
+
+/** Every price you have set, on disk or through configure(). */
+export const priceList = () => ({ ...readSettings().prices, ...config.prices });
 
 /** Id of the active run, or null outside a trace. */
 export function currentRunId() {

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { trace } from './index.js';
+import { blame, prune } from './blame.js';
 import { defaultDir, listRuns, loadRun, loadRuns, summarize } from './store.js';
 import { readSettings, writeSettings, configPath, monthUsage } from './plans.js';
 import { totalTokens } from './usage.js';
@@ -10,7 +13,10 @@ import { createServer } from './server.js';
 const USAGE = `tracewright: local debugger for LLM agent runs
 
   tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
-  tracewright ls [--dir <path>]                          list recorded runs
+  tracewright record <check.js> [input...]               run your agent once per input
+  tracewright prune <check.js> [--run <id>]...           which steps does it not need?
+  tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
+  tracewright ls [--all] [--dir <path>]                  list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
   tracewright search <text> [--dir <path>]               find steps mentioning text
   tracewright plan                                       your LLM plans and this month's use
@@ -27,7 +33,9 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--open') flags.open = true;
-    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
+    else if (a === '--all') flags.all = true;
+    else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -138,6 +146,63 @@ function plan(dir, [action, ...args], flags) {
   }
 }
 
+/** Runs you recorded, leaving out the reruns that prune and blame make. */
+const ownRuns = (dir) => listRuns(dir).filter((r) => !r.experiment);
+
+/** A check file exports agent(input) and pass(answer, input); name, inputs, freeze are optional. */
+async function loadCheck(file) {
+  if (!file) throw new Error('give a check file, e.g. examples/agent.js');
+  const mod = await import(pathToFileURL(resolve(file)));
+  if (typeof mod.agent !== 'function' || typeof mod.pass !== 'function') throw new Error(`${file} must export agent() and pass()`);
+  return { ...mod, name: mod.name ?? basename(file).replace(/\.[^.]+$/, '') };
+}
+
+async function record(dir, [file, ...inputs]) {
+  const check = await loadCheck(file);
+  const all = inputs.length ? inputs : check.inputs ?? [undefined];
+  for (const input of all) {
+    let id;
+    const answer = await trace(check.name, (h) => ((id = h.id), check.agent(input)), { dir, meta: { input } });
+    console.log(`${id}  ${(await check.pass(answer, input)) ? 'pass' : 'FAIL'}  ${input === undefined ? '' : clean(input)}`);
+  }
+}
+
+async function runPrune(dir, [file], flags) {
+  const check = await loadCheck(file);
+  let runs = flags.runs;
+  if (!runs) {
+    // The latest recording of each distinct input.
+    const latest = new Map();
+    for (const r of ownRuns(dir).filter((r) => r.name === check.name && r.status === 'ok')) {
+      const key = JSON.stringify(loadRun(dir, r.id).meta?.input ?? null);
+      if (!latest.has(key)) latest.set(key, r.id);
+    }
+    runs = [...latest.values()];
+  }
+  if (!runs.length) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
+
+  console.log(`testing ${check.name} on ${runs.length} input${runs.length > 1 ? 's' : ''}\n`);
+  const report = await prune(check.agent, {
+    runs, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1,
+    onStep: (s) => console.log(`  ${s.verdict.padEnd(10)}  ${s.kind} ${clean(s.name)}`),
+  });
+  if (report.reason) return console.log(report.reason);
+  const { removable, saved, reruns } = report;
+  if (!removable.length) return console.log(`\nnothing to drop (${reruns} reruns)`);
+  const parts = [ms(saved.ms), saved.tokens > 0 && `${Math.round(saved.tokens)} tok`, saved.cost > 0 && usd(saved.cost)].filter(Boolean);
+  console.log(`\ndrop ${removable.length} step${removable.length > 1 ? 's' : ''}: save ${parts.join(', ')} per run  (${reruns} reruns)`);
+}
+
+async function runBlame(dir, [file, good, bad], flags) {
+  const check = await loadCheck(file);
+  if (!good || !bad) throw new Error('blame <check.js> <goodRun> <badRun>');
+  const report = await blame(check.agent, { good, bad, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1 });
+  for (const t of report.tried) console.log(`swap step ${t.seq} ${clean(t.name)}: ${t.fixes ? 'fixes it' : 'still broken'}`);
+  if (!report.culprit) return console.log(report.reason);
+  const c = report.culprit;
+  console.log(`\nculprit: step ${c.seq} ${clean(c.name)}\n  bad:  ${clean(JSON.stringify(c.bad)).slice(0, 200)}\n  good: ${clean(JSON.stringify(c.good)).slice(0, 200)}`);
+}
+
 function search(dir, text) {
   const needle = text.toLowerCase();
   let hits = 0;
@@ -166,14 +231,14 @@ function openBrowser(url) {
   spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }
 
-function main() {
+async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   if (!cmd || cmd === '-h' || cmd === '--help') return console.log(USAGE);
   const { flags, pos } = parse(rest);
   const dir = resolve(flags.dir || defaultDir());
 
   if (cmd === 'ls') {
-    const runs = listRuns(dir);
+    const runs = flags.all ? listRuns(dir) : ownRuns(dir);
     if (!runs.length) return console.log(`no runs in ${dir}`);
     for (const r of runs) {
       console.log(
@@ -185,12 +250,16 @@ function main() {
   }
 
   if (cmd === 'show') {
-    const id = pos[0] ?? listRuns(dir)[0]?.id;
+    const id = pos[0] ?? ownRuns(dir)[0]?.id;
     if (!id) return console.log(`no runs in ${dir}`);
     const run = loadRun(dir, id);
     if (!run) throw new Error(`run not found: ${id}`);
     return flags.step === undefined ? printTimeline(run) : printStep(run, flags.step);
   }
+
+  if (cmd === 'record') return record(dir, pos);
+  if (cmd === 'prune') return runPrune(dir, pos, flags);
+  if (cmd === 'blame') return runBlame(dir, pos, flags);
 
   if (cmd === 'plan') return plan(dir, pos, flags);
 
@@ -235,7 +304,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (err) {
   console.error(err.message);
   process.exit(1);

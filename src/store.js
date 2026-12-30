@@ -111,6 +111,7 @@ export function summarize(run, plans = readSettings().plans) {
     cost: hasCost ? cost : null,
     errors,
     costLabel: costUnderPlans(run.spans, plans).label,
+    experiment: run.meta?.prune ? 'prune' : run.meta?.blame ? 'blame' : null,
   };
 }
 

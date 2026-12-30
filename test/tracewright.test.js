@@ -372,3 +372,59 @@ test('prune finds steps that are safe to drop together', async () => {
   assert.deepEqual(report.removable.map((s) => s.name), ['a', 'noise']);
   rmSync(dir, { recursive: true });
 });
+
+const recordAll = async (dir, agent, inputs) => {
+  const runs = [];
+  for (const input of inputs) await trace('t', (h) => (runs.push(h.id), agent(input)), { dir, meta: { input } });
+  return runs;
+};
+
+test('prune keeps a step that only one input needs', async () => {
+  const dir = tmp();
+  const extra = tool('extra', async (x) => `extra ${x}`);
+  const noise = tool('noise', async () => 'n');
+  const agent = async (x) => { const e = await extra(x); await noise(); return x === 'hard' ? e : 'easy'; };
+  const pass = (out, x) => (x === 'hard' ? out === 'extra hard' : out === 'easy');
+  const [easy, hard] = await recordAll(dir, agent, ['easy', 'hard']);
+  const names = (r) => r.removable.map((s) => s.name);
+  assert.deepEqual(names(await prune(agent, { runs: [easy], dir, pass })), ['extra', 'noise']);
+  assert.deepEqual(names(await prune(agent, { runs: [easy, hard], dir, pass })), ['noise']);
+  rmSync(dir, { recursive: true });
+});
+
+test('frozen tools are never executed during prune, even with new input', async () => {
+  const dir = tmp();
+  let sent = 0;
+  const draft = tool('draft', async () => 'hello');
+  const send = tool('send', async (text) => { sent++; return `sent ${text}`; });
+  const agent = async () => { await send(await draft()); return 'done'; };
+  const runs = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { runs, dir, pass: (out) => out === 'done', freeze: ['send'] });
+  assert.equal(sent, 1);
+  assert.deepEqual(report.removable.map((s) => s.name), ['draft']);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune does not credit a step the rerun never reached', async () => {
+  const dir = tmp();
+  const route = tool('route', async () => 'long');
+  const work = tool('work', async () => 'w');
+  const agent = async () => { if ((await route()) === 'long') await work(); return 'ok'; };
+  const runs = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { runs, dir, pass: (out) => out === 'ok' });
+  // Emptying route already skips work, so work has no separate evidence.
+  assert.deepEqual([report.removable, report.needed, report.untested].map((l) => l.map((s) => s.name)), [['route'], [], ['work']]);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune drops a whole parent step at once and measures tokens saved downstream', async () => {
+  const dir = tmp();
+  const inner = tool('inner', async () => 'x'.repeat(100));
+  const ask = llm('ask', async (ctx) => ({ text: 'yes', usage: { input_tokens: ctx.length, output_tokens: 1 } }));
+  const agent = async () => (await ask(await span('step', 'research', () => inner()))).text;
+  const runs = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { runs, dir, pass: (out) => out === 'yes' });
+  assert.deepEqual(report.removable.map((s) => s.name), ['research']);
+  assert.equal(report.saved.tokens, 100);
+  rmSync(dir, { recursive: true });
+});

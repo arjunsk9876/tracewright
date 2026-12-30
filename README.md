@@ -31,42 +31,65 @@ await trace('my-agent', async () => {
 streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
 a plain promise, so `.withResponse()` is only available outside one.
 
+## Prune: which steps does your agent not need?
+
+Write a check file: your agent, and what a good answer looks like.
+
+```js
+// check.js
+export const inputs = ['pro', 'team'];
+export const agent = async (input) => { /* your traced agent */ };
+export const pass = (answer, input) => answer.includes('$20');
+export const freeze = ['send_email']; // optional: never execute these while testing
+```
+
+```bash
+node src/cli.js record examples/agent.js   # run it once per input
+node src/cli.js prune examples/agent.js    # no API keys needed for this example
+```
+
+```
+testing agent on 2 inputs
+
+  needed      tool search_docs
+  not needed  tool search_news
+  not needed  tool fetch_reviews
+  needed      llm answer
+
+drop 2 steps: save 215ms, 390 tok, $0.0008 per run  (8 reruns)
+```
+
+How it works: each step's result is emptied and the agent is rerun. If the answer still passes on every
+input, the step is not needed and stays emptied, so the listed steps are safe to drop *together*.
+Unchanged steps come from the recording. Tokens and cost are measured from the rerun, including the
+smaller prompts later calls get; time is the sum of the dropped steps.
+
+`untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
+
+Before you trust it:
+
+- **Reruns execute your tools.** A step whose input changed runs live. Put anything that sends, pays,
+  writes or deletes in `freeze`, and wrap it with `tool()`: code that is not traced cannot be frozen.
+- **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
+- **Models vary.** Use `--tries 3` to require several passes in a row. Live model calls cost money.
+
+The same is available in code: `prune(agent, { runs, pass, freeze, tries })`. The agent is called with the
+`meta.input` you recorded: `trace(name, () => agent(input), { meta: { input } })`.
+
 ## Blame: which step broke it?
 
-Give it a good run, a bad run and a check. It swaps one step at a time from the good run into the bad
-one, reruns, and tells you the first swap that fixes the answer.
-
-```js
-import { blame } from 'tracewright';
-
-const { culprit } = await blame(agent, { good: 'r-aaa', bad: 'r-bbb', pass: (answer) => answer.includes('$20') });
-```
+Give it a good run and a bad run. It swaps one step at a time from the good run into the bad one, reruns,
+and reports the first swap that fixes the answer.
 
 ```bash
-node examples/blame.js   # runs without API keys
+node src/cli.js blame check.js <goodRun> <badRun>
+node examples/blame.js                      # demo without API keys
 ```
 
-Steps after the swapped one run live if their input changed, so only use it where rerunning your tools
-is safe (no emails, payments or deletes). Set `tries` above 1 for flaky models. It tests one step at a
-time, so two steps that are only wrong together are not found.
+The warnings above apply here too. It tests one step at a time, so two steps that are only wrong together
+are not found.
 
-## Prune: which steps do you not need?
-
-Give it a passing run and a check. It empties one step's result at a time and reruns. If the answer
-still passes, that step was not needed, and you see the cost, tokens and time it took.
-
-```js
-import { prune } from 'tracewright';
-
-const { removable, saved } = await prune(agent, { run: 'r-aaa', pass: (answer) => answer.includes('$20') });
-```
-
-```bash
-node examples/prune.js   # runs without API keys
-```
-
-"Not needed" means your check still passes on this one input. Try several inputs before deleting a step,
-and make the check strict. It reruns your agent, so the same side-effect warning as `blame` applies.
+Reruns made by `prune` and `blame` are hidden from `ls`; use `ls --all` to see them.
 
 ## Your plans and costs
 
