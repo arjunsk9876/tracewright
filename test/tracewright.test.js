@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configure, trace, span, llm, tool, plain, wrap, blame } from '../src/index.js';
+import { configure, trace, span, llm, tool, plain, wrap, blame, prune } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
 import { costOf } from '../src/usage.js';
@@ -351,5 +351,24 @@ test('blame finds the step that broke the run', async () => {
   assert.equal(calls.a, 0, 'unchanged steps come from the recording');
   const flaky = await blame(agent, { good, bad, dir, pass: () => true });
   assert.equal(flaky.culprit, null);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune finds steps that are safe to drop together', async () => {
+  const dir = tmp();
+  // Either source alone is enough, so only one of the two may be dropped.
+  const a = tool('a', async () => 'x');
+  const b = tool('b', async () => 'x');
+  const noise = tool('noise', async () => ({ hits: ['n'] }));
+  const join2 = tool('join', async (p, q) => p + q);
+  const agent = async () => {
+    const [p, q] = [await a(), await b()];
+    await noise();
+    return join2(p, q);
+  };
+  let run;
+  await trace('t', (h) => ((run = h.id), agent()), { dir });
+  const report = await prune(agent, { run, dir, pass: (out) => out.includes('x') });
+  assert.deepEqual(report.removable.map((s) => s.name), ['a', 'noise']);
   rmSync(dir, { recursive: true });
 });

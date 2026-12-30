@@ -50,6 +50,24 @@ Steps after the swapped one run live if their input changed, so only use it wher
 is safe (no emails, payments or deletes). Set `tries` above 1 for flaky models. It tests one step at a
 time, so two steps that are only wrong together are not found.
 
+## Prune: which steps do you not need?
+
+Give it a passing run and a check. It empties one step's result at a time and reruns. If the answer
+still passes, that step was not needed, and you see the cost, tokens and time it took.
+
+```js
+import { prune } from 'tracewright';
+
+const { removable, saved } = await prune(agent, { run: 'r-aaa', pass: (answer) => answer.includes('$20') });
+```
+
+```bash
+node examples/prune.js   # runs without API keys
+```
+
+"Not needed" means your check still passes on this one input. Try several inputs before deleting a step,
+and make the check strict. It reruns your agent, so the same side-effect warning as `blame` applies.
+
 ## Your plans and costs
 
 Claude models are priced automatically from Anthropic's list prices. For others, add a price once:

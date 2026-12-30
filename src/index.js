@@ -6,7 +6,7 @@ import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 
-export { blame } from './blame.js';
+export { blame, prune } from './blame.js';
 
 const als = new AsyncLocalStorage();
 
@@ -140,7 +140,8 @@ export async function span(kind, name, fn, opts = {}) {
   const prior = run.replay?.bySeq.get(seq);
 
   // Swap: serve this step's result from another run's recording (used by blame).
-  if (Object.hasOwn(run.swap, seq)) {
+  // Only if it is still the same step: a changed result can send the agent down another path.
+  if (run.swap[seq]?.kind === kind && run.swap[seq].name === name) {
     const from = run.swap[seq];
     if (prior) run.seq += descendants(run.replay.spans, prior).length;
     const { output, stream, chunks, final, usage } = from;
