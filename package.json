@@ -1,7 +1,7 @@
 {
   "name": "tracewright",
   "version": "0.1.0",
-  "description": "Local-first debugger for LLM agent runs: timeline, cost, run diff, replay.",
+  "description": "Find out which steps your LLM agent does not need, and which one makes it fail, by rerunning it.",
   "type": "module",
   "license": "MIT",
   "main": "./src/index.js",

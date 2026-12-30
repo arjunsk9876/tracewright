@@ -1,0 +1,157 @@
+# Reference
+
+The details behind the [README](../README.md).
+
+## Prune
+
+**How it works.** A step's result is emptied (or shrunk by halves, or the call is moved to another model)
+and the agent is rerun. A change is kept only if the answer still passes on every input, and it stays in
+place while the next one is tested, so the whole report holds *together*. Savings are measured from the
+reruns, including the smaller prompts that later calls get.
+
+**What it spends.** Unchanged steps come from the recording and identical calls are made once, but calls
+with new input are real. Prune stops after $1 of priced model calls (`--max-cost`) or 200 reruns, and may
+go over by one rerun. Calls to models without a known price are counted but not capped: set one with
+`plan price`.
+
+**Before you trust it**
+
+- **Reruns execute your tools.** Put anything that sends, pays, writes or deletes in `freeze`, and wrap
+  it with `tool()`: code that is not traced cannot be frozen.
+- **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
+- **Trim savings are a ceiling.** They show how much of a result went unused, not which part to cut next time.
+- **Models vary.** While searching, one pass is enough and recorded replies are reused. At the end, all cuts
+  together are run 3 times per input with every model call made again (`--confirm n`), and the pass count is
+  reported. If any fail, the original agent is run as often for comparison. Use `--tries 3` for a stricter search.
+- Cheaper models are only tried on calls made through `wrap(client)`.
+- `untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
+
+Options: `--models a,b`, `--tries n`, `--confirm n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
+`prune(agent, { runs, pass, freeze, models, tries, confirm, maxCost })`. The agent is called with the `meta.input`
+you recorded: `trace(name, () => agent(input), { meta: { input } })`.
+
+## Flaky
+
+Each recorded input is run `--times` times (default 5). The model is asked again every time; tools answer from
+the recording.
+
+*Same input, different result* means that step itself varies: tighten its prompt. Without that note, the step
+was given something different, so also look at what came before it. An input that always fails is reported
+as 0 passed, with nothing to compare. The check file, `freeze` and `--max-cost` work as in `prune`.
+
+With few runs, a small difference is often luck. It says `better` or `worse` only when a gap that size would
+come up by chance less than 5% of the time; otherwise it says so, and a higher `--times` can settle it.
+Tools still answer from the recording unless their input changed, so after changing a tool itself, `record` again.
+
+In code: `flaky(agent, { runs, pass, times, freeze, maxCost })`.
+
+## Blame
+
+Give it a good run and a bad run. It swaps one step at a time from the good run into the bad one, reruns,
+and reports the first swap that fixes the answer.
+
+The warnings above apply here too. It tests one step at a time, so two steps that are only wrong together
+are not found.
+
+Reruns made by `prune`, `flaky` and `blame` are hidden from `ls`; use `ls --all` to see them.
+
+## Your plans and costs
+
+Claude models are priced automatically from Anthropic's list prices. For others, add a price once:
+
+```bash
+npx tracewright plan price my-model 3 15     # USD per 1M input / output tokens
+```
+
+With `wrap(client)`, how each call is billed is read from the client's credential: an API key means pay per
+token (only its prefix is checked, the key is never stored). Sign-in tokens can belong to a pay-per-use
+account or a plan, so those count as pay per token unless you say otherwise. You can also set a budget:
+
+```bash
+npx tracewright plan set anthropic api --budget 20          # shows when you are over
+npx tracewright plan set openai subscription --monthly 20   # shown as covered by the plan
+npx tracewright plan                                        # this month's use
+```
+
+Settings live in `~/.tracewright/config.json`. Nothing is read from your provider accounts.
+A chat subscription does not pay for API-key calls: use `subscription` only for agents that run on the plan itself.
+Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode and regional pricing are not applied.
+
+## Recorded client calls
+
+Recorded: `messages.create`, `messages.parse` and `messages.stream` (also under `beta`), and OpenAI's
+`chat.completions.create` and `responses.create`, streaming included. The SDK's tool runner and OpenAI's
+`.stream()` helpers work but are not recorded. Inside a trace, `create` returns a plain promise, so
+`.withResponse()` is only available outside one.
+
+Checked against `@anthropic-ai/sdk` 1.25.0 with a local stand-in for the API. The OpenAI SDK is not yet tested.
+
+## Instrument your agent
+
+```js
+import { configure, trace, llm, tool, span } from 'tracewright';
+
+configure({ prices: { 'my-model': { input: 3, output: 15 } } }); // USD per 1M tokens, optional
+
+const ask = llm('chat', callModel, { model: 'my-model' }); // result.usage is picked up automatically
+const search = tool('web_search', webSearch);
+
+await trace('my-agent', async () => {
+  const plan = await ask('plan the task');
+  await span('step', 'custom thing', async (s) => {
+    s.set('note', 'anything you want to inspect later');
+    return doWork();
+  });
+});
+```
+
+Usage objects with `input_tokens/output_tokens` or `prompt_tokens/completion_tokens` are recognized,
+including prompt-cache counts. Price cache tokens with `cacheRead` / `cacheWrite`; without them they are
+billed at the `input` price.
+
+### Streaming
+
+If a wrapped call returns an async iterable (an SDK stream, an async generator), iterate it as usual:
+tracewright records the chunks, text and usage as they pass. A stream you stop reading early is marked
+partial. OpenAI only reports usage on streams if you ask (`stream_options: { include_usage: true }`).
+Outside a `trace()` every wrapper is a plain passthrough, so instrumented code is safe to ship.
+
+## Replay
+
+```js
+await trace('my-agent', agent, { replay: 'r-abc123', from: 3 });
+```
+
+Spans that finished before step 3 return their recorded output without running. Step 3 onward runs live.
+The viewer shows a copy-paste snippet for any step you click.
+
+A step before `from` still runs live, and is tagged in the viewer, if:
+
+- its input changed since the recording (pass `match: 'position'` to ignore inputs, for example when
+  they contain timestamps or random ids);
+- the recording is incomplete: it failed, was truncated (over `maxField`), or was a partly read stream.
+
+A replayed stream can be iterated (and `finalMessage()` / `finalChatCompletion()` called if the original
+had them), but other SDK stream methods such as `.on()` are not recreated. Recorded values are plain JSON,
+so class instances and dates come back as plain objects and strings.
+
+Caveat: steps are numbered in start order, so replay assumes the agent calls spans in the same order up to `from`.
+Spans that ran concurrently, or code that branches on randomness before `from`, can misalign; mismatched spans run live.
+
+### What if this step had returned something else?
+
+```js
+await trace('my-agent', agent, { replay: 'r-abc123', override: { 2: { hits: [] } } });
+```
+
+Step 2 returns your value without running. Later steps are served from the recording only while their
+input is unchanged, so just the ones affected by your edit run live. Parent steps, and raw `span()`
+calls with no recorded input, always run live here.
+
+## Storage
+
+One JSONL file per run in `./.tracewright/runs/` (override with `TRACEWRIGHT_DIR` or `--dir`). Plain text, greppable, easy to commit as a fixture.
+
+Inputs and outputs are stored as-is, so traces can contain prompts and secrets. `.tracewright/` is git-ignored by default in this repo; keep it that way.
+
+The viewer binds to 127.0.0.1 only and rejects non-loopback `Host` headers.
