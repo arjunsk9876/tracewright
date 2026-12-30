@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configure, trace, span, llm, tool, plain, wrap, blame, prune } from '../src/index.js';
+import { configure, trace, span, llm, tool, plain, wrap, blame, flaky, prune } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
 import { costOf } from '../src/usage.js';
@@ -587,5 +587,35 @@ test('prune runs the final agent fresh and reports cuts that only passed by luck
   lucky = Infinity;
   assert.deepEqual((await prune(agent, opts)).confirmed, { runs: 3, passed: 3 });
   assert.equal((await prune(agent, { ...opts, confirm: 0 })).confirmed, undefined);
+  rmSync(dir, { recursive: true });
+});
+
+test('flaky measures the pass rate and names the step that varies', async () => {
+  const dir = tmp();
+  // The first call sometimes picks the wrong plan; the second always reports what it is given.
+  let n = 0;
+  let down = false;
+  let lookups = 0;
+  const client = wrap({ messages: { create: async ({ ask }) => {
+    if (down) throw new Error('429 rate limited');
+    return { content: [{ type: 'text', text: ask === 'which plan?' ? (n++ % 3 === 2 ? 'Team' : 'Pro') : `answer: ${ask}` }] };
+  } } });
+  const lookup = tool('lookup', async (plan) => (lookups++, `${plan} costs money`));
+  const say = async (ask) => (await client.messages.create({ ask })).content[0].text;
+  const agent = async () => say(await lookup(await say('which plan?')));
+  const [run] = await recordAll(dir, agent, ['q']);
+  lookups = 0;
+  const opts = { run, dir, times: 5, pass: (out) => out.includes('Pro') };
+
+  const { inputs: [result] } = await flaky(agent, opts);
+  assert.deepEqual([result.passed.length, result.failed.length], [3, 2]);
+  assert.deepEqual([result.blame.culprit.seq, result.blame.culprit.sameInput], [0, true]);
+  assert.equal(result.input, 'q');
+  assert.ok(listRuns(dir).filter((r) => r.experiment === 'flaky').length === 5);
+
+  down = true;
+  const blocked = await flaky(agent, opts);
+  assert.match(blocked.stopped, /429/);
+  assert.deepEqual([blocked.inputs[0].passed.length, blocked.inputs[0].failed.length], [0, 0], 'a rate limit is not a failed run');
   rmSync(dir, { recursive: true });
 });

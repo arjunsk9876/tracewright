@@ -6,7 +6,7 @@ import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 
-export { blame, prune } from './blame.js';
+export { blame, flaky, prune } from './blame.js';
 
 const als = new AsyncLocalStorage();
 

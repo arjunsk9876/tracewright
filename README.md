@@ -125,6 +125,28 @@ node ../../src/cli.js record support.js
 node ../../src/cli.js prune support.js --max-cost 0.50
 ```
 
+## Flaky: it works, except when it doesn't
+
+Runs each recorded input several times, asking the model again each time while tools answer from the
+recording. If some runs pass and some fail, it hands a pair to `blame` and names the step that differs.
+
+```bash
+node src/cli.js record check.js
+node src/cli.js flaky check.js --times 5
+```
+
+```
+4 of 5 passed  How much is it for one person?
+  culprit: step 0 messages.create (same input, different result)
+    bad:  Team
+    good: Pro
+```
+
+*Same input, different result* means that step itself varies: tighten its prompt. Without that note, the step
+was given something different, so also look at what came before it. An input that always fails is reported
+as 0 passed, with nothing to compare. The check file, `freeze` and `--max-cost` work as in `prune`.
+In code: `flaky(agent, { runs, pass, times, freeze, maxCost })`.
+
 ## Blame: which step broke it?
 
 Give it a good run and a bad run. It swaps one step at a time from the good run into the bad one, reruns,
@@ -138,7 +160,7 @@ node examples/blame.js                      # demo without API keys
 The warnings above apply here too. It tests one step at a time, so two steps that are only wrong together
 are not found.
 
-Reruns made by `prune` and `blame` are hidden from `ls`; use `ls --all` to see them.
+Reruns made by `prune`, `flaky` and `blame` are hidden from `ls`; use `ls --all` to see them.
 
 ## Your plans and costs
 

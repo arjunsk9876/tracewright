@@ -19,6 +19,9 @@ function mustLoad(dir, id) {
 /** Thrown to end an experiment early; results so far still stand. */
 class LimitReached extends Error {}
 
+/** A model call failed, so the experiment cannot say anything more. */
+class ModelFailed extends LimitReached {}
+
 /** Counts reruns and live model spend across one experiment, and stops it at the limits. */
 function createMeter({ maxCost, maxReruns }) {
   return {
@@ -73,37 +76,48 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       if (i === tries - 1) return { ok: true, id, spans };
     }
   };
-  /** How many of `times` runs pass when every model call is made again. */
-  attempt.sample = async (times, swap, models = {}) => {
-    let passed = 0;
+  /** Run `times` times with every model call made again. Returns the ids that passed and failed. */
+  attempt.sample = async (times, swap, models = {}, onRun) => {
+    const out = { passed: [], failed: [] };
     for (let i = 0; i < times; i++) {
       meter.check();
       meter.reruns++;
       let id;
+      let ok = false;
       try {
         const answer = await trace(base.name, (h) => ((id = h.id), agent(input)), {
           dir, replay: base, swap, models, freeze, fresh: true, meta: { input, [label]: base.id },
         });
-        if (await pass(answer, input)) passed++;
+        ok = Boolean(await pass(answer, input));
       } catch {
         // A crash is a failed run.
       }
-      meter.add(mustLoad(dir, id).spans);
+      const { spans } = mustLoad(dir, id);
+      meter.add(spans);
+      // A bad key or a rate limit says nothing about how reliable the agent is.
+      const error = ok ? undefined : apiError(spans);
+      if (error) throw new ModelFailed(`a model call failed: ${error}`);
+      out[ok ? 'passed' : 'failed'].push(id);
+      onRun?.(ok, id);
     }
-    return passed;
+    return out;
   };
   return attempt;
 }
 
 const LIMITS = { maxCost: 1, maxReruns: 200 };
 
-export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries = 1, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns }) {
+export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries = 1, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, meter = createMeter({ maxCost, maxReruns }) }) {
   const [a, b] = [good, bad].map((id) => mustLoad(dir, id));
-  const meter = createMeter({ maxCost, maxReruns });
   const attempt = rerunner(agent, b, { pass, dir, tries, freeze, label: 'blame', meter });
 
   // If the bad run passes with nothing changed, no single step can be blamed.
-  if ((await attempt({})).ok) return { culprit: null, reason: 'the bad run passes when rerun, so it is flaky', tried: [] };
+  try {
+    if ((await attempt({})).ok) return { culprit: null, reason: 'the bad run passes when rerun, so it is flaky', tried: [] };
+  } catch (err) {
+    if (err instanceof LimitReached) return { culprit: null, reason: err.message, tried: [] };
+    throw err;
+  }
 
   // Only leaf steps: swapping a parent would replace everything inside it at once.
   const parents = new Set(b.spans.map((s) => s.parent));
@@ -123,9 +137,47 @@ export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries 
     }
     const { ok, id } = result;
     tried.push({ seq: y.seq, kind: y.kind, name: y.name, fixes: ok, run: id });
-    if (ok) return { culprit: { seq: y.seq, kind: y.kind, name: y.name, bad: y.output ?? y.error, good: x.output, run: id }, tried };
+    if (ok) {
+      // Same input, different result: the step itself varies, nothing before it is to blame.
+      const sameInput = Boolean(x.inputHash) && x.inputHash === y.inputHash;
+      return { culprit: { seq: y.seq, kind: y.kind, name: y.name, bad: y.output ?? y.error, good: x.output, sameInput, run: id }, tried };
+    }
   }
   return { culprit: null, reason: suspects.length ? 'no single step fixes it on its own' : 'no step output differs between the runs', tried };
+}
+
+/**
+ * How often does the agent pass, and which step makes it fail? Every recorded input is run `times` times:
+ * models are asked again, tools answer from the recording. Mixed results go to `blame`.
+ */
+export async function flaky(agent, {
+  run, runs = [run], pass, dir = defaultDir(), times = 5, tries = 3, freeze = [],
+  maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, onRun,
+}) {
+  const meter = createMeter({ maxCost, maxReruns });
+  const inputs = [];
+  let stopped;
+  for (const id of runs) {
+    const base = mustLoad(dir, id);
+    const seen = { passed: [], failed: [] };
+    const result = { run: id, input: base.meta?.input, ...seen };
+    inputs.push(result);
+    try {
+      await rerunner(agent, base, { pass, dir, tries: 1, freeze, label: 'flaky', meter }).sample(times, {}, {}, (ok, r) => {
+        seen[ok ? 'passed' : 'failed'].push(r);
+        onRun?.(ok, r, result);
+      });
+      if (seen.passed.length && seen.failed.length) {
+        result.blame = await blame(agent, { good: seen.passed[0], bad: seen.failed[0], pass, dir, tries, freeze, meter });
+      }
+    } catch (err) {
+      if (!(err instanceof LimitReached)) throw err;
+      stopped = err.message;
+      break;
+    }
+  }
+  const { reruns, spent, unpriced } = meter;
+  return { inputs, reruns, spent, unpriced, ...(stopped ? { stopped } : {}) };
 }
 
 /** Same shape, no content: what a step would look like if it had found nothing. */
@@ -423,7 +475,7 @@ export async function prune(agent, {
       let passed = 0;
       for (const c of cases) {
         const swap = Object.fromEntries(Object.entries(c.swap).filter(([seq]) => !c.models[seq]));
-        passed += await (changed ? c.attempt.sample(confirm, swap, c.models) : c.attempt.sample(confirm, {}));
+        passed += (await (changed ? c.attempt.sample(confirm, swap, c.models) : c.attempt.sample(confirm, {}))).passed.length;
       }
       return passed;
     };

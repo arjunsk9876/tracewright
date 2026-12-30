@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { trace } from './index.js';
-import { blame, prune } from './blame.js';
+import { blame, flaky, prune } from './blame.js';
 import { defaultDir, listRuns, loadRun, loadRuns, summarize } from './store.js';
 import { readSettings, writeSettings, configPath, monthUsage } from './plans.js';
 import { totalTokens } from './usage.js';
@@ -19,6 +19,8 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
       --no-trim         skip trimming big results        --json            print the full report
       --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
+  tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
+      --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
   tracewright ls [--all] [--dir <path>]                  list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
@@ -41,7 +43,7 @@ function parse(argv) {
     else if (a === '--json') flags.json = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
-    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -152,7 +154,7 @@ function plan(dir, [action, ...args], flags) {
   }
 }
 
-/** Runs you recorded, leaving out the reruns that prune and blame make. */
+/** Runs you recorded, leaving out the reruns that prune, flaky and blame make. */
 const ownRuns = (dir) => listRuns(dir).filter((r) => !r.experiment);
 
 /** A check file exports agent(input) and pass(answer, input); name, inputs, freeze are optional. */
@@ -179,20 +181,58 @@ function count(value, flag) {
   return n;
 }
 
+/** The latest finished recording of each distinct input. */
+function latestRuns(dir, check, file) {
+  const latest = new Map();
+  for (const r of ownRuns(dir).filter((r) => r.name === check.name && r.status === 'ok')) {
+    const key = JSON.stringify(loadRun(dir, r.id).meta?.input ?? null);
+    if (!latest.has(key)) latest.set(key, r.id);
+  }
+  if (!latest.size) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
+  return [...latest.values()];
+}
+
+const spentLine = ({ reruns, spent, unpriced }) =>
+  [`${reruns} reruns`, (spent > 0 || !unpriced) && `${usd(spent)} of model calls`, unpriced && `${unpriced} model call${unpriced > 1 ? 's' : ''} with no known price`]
+    .filter(Boolean).join(', ');
+
+/** What a step said: just the text of a model reply, or the whole result of anything else. */
+function said(v) {
+  const reply = v?.choices?.[0]?.message?.content ?? (Array.isArray(v?.content) ? v.content.map((b) => b.text ?? '').join('') : v?.output_text);
+  return clean((typeof reply === 'string' && reply ? reply.replace(/\s+/g, ' ') : JSON.stringify(v)) ?? 'nothing').slice(0, 200);
+}
+
+function printCulprit(c, indent = '') {
+  console.log(`${indent}culprit: step ${c.seq} ${clean(c.name)}${c.sameInput ? ' (same input, different result)' : ''}`);
+  console.log(`${indent}  bad:  ${said(c.bad)}\n${indent}  good: ${said(c.good)}`);
+}
+
+async function runFlaky(dir, [file], flags) {
+  const check = await loadCheck(file);
+  const times = flags.times === undefined ? 5 : count(flags.times, '--times');
+  if (!times) throw new Error('--times needs at least 1');
+  const runs = flags.runs ?? latestRuns(dir, check, file);
+  const report = await flaky(check.agent, {
+    runs, dir, times, pass: check.pass, freeze: check.freeze,
+    onRun: (ok, id) => flags.json || console.log(`  ${ok ? 'pass' : 'FAIL'}  ${id}`),
+    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
+  });
+  if (flags.json) return console.log(JSON.stringify(report, null, 2));
+  console.log('');
+  for (const { input, passed, failed, blame: found } of report.inputs) {
+    const total = passed.length + failed.length;
+    console.log(`${passed.length} of ${total} passed  ${input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input))}`);
+    if (found?.culprit) printCulprit(found.culprit, '  ');
+    else if (found) console.log(`  no culprit: ${found.reason}`);
+    if (failed.length) console.log(`  see one:  tracewright show ${failed[0]}`);
+  }
+  console.log(`\n${spentLine(report)}`);
+  if (report.stopped) console.log(report.stopped);
+}
+
 async function runPrune(dir, [file], flags) {
   const check = await loadCheck(file);
-  let runs = flags.runs;
-  if (!runs) {
-    // The latest recording of each distinct input.
-    const latest = new Map();
-    for (const r of ownRuns(dir).filter((r) => r.name === check.name && r.status === 'ok')) {
-      const key = JSON.stringify(loadRun(dir, r.id).meta?.input ?? null);
-      if (!latest.has(key)) latest.set(key, r.id);
-    }
-    runs = [...latest.values()];
-  }
-  if (!runs.length) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
-
+  const runs = flags.runs ?? latestRuns(dir, check, file);
   const say = flags.json ? () => {} : console.log;
   say(`testing ${check.name} on ${runs.length} input${runs.length > 1 ? 's' : ''}\n`);
   const report = await prune(check.agent, {
@@ -205,7 +245,7 @@ async function runPrune(dir, [file], flags) {
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   if (report.reason) return console.log(report.reason);
-  const { before, removable, trimmed, cheaper, saved, reruns, spent, unpriced } = report;
+  const { before, removable, trimmed, cheaper, saved } = report;
   const amount = ({ tokens, cost }) => [
     tokens >= 1 && `${Math.round(tokens)} tok`,
     cost > 0 && `${usd(cost)} (${Math.round((cost / before.cost) * 100)}%)`,
@@ -228,7 +268,7 @@ async function runPrune(dir, [file], flags) {
         : `the original agent passed ${original} of ${total}: it is no more reliable than the cut one`);
     }
   }
-  console.log(`${reruns} reruns, ${usd(spent)} of model calls${unpriced ? `, plus ${unpriced} call${unpriced > 1 ? 's' : ''} with no known price` : ''}`);
+  console.log(spentLine(report));
   if (report.stopped) console.log(report.stopped);
 }
 
@@ -249,8 +289,8 @@ async function runBlame(dir, [file, good, bad], flags) {
   const report = await blame(check.agent, { good, bad, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1 });
   for (const t of report.tried) console.log(`swap step ${t.seq} ${clean(t.name)}: ${t.fixes ? 'fixes it' : 'still broken'}`);
   if (!report.culprit) return console.log(report.reason);
-  const c = report.culprit;
-  console.log(`\nculprit: step ${c.seq} ${clean(c.name)}\n  bad:  ${clean(JSON.stringify(c.bad)).slice(0, 200)}\n  good: ${clean(JSON.stringify(c.good)).slice(0, 200)}`);
+  console.log('');
+  printCulprit(report.culprit);
 }
 
 function search(dir, text) {
@@ -309,6 +349,7 @@ async function main() {
 
   if (cmd === 'record') return record(dir, pos);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
+  if (cmd === 'flaky') return runFlaky(dir, pos, flags);
   if (cmd === 'blame') return runBlame(dir, pos, flags);
 
   if (cmd === 'plan') return plan(dir, pos, flags);
