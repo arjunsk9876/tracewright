@@ -18,7 +18,7 @@ const fakeAnthropic = {
       let text;
       if (prompt.startsWith('Which plan')) text = prompt.includes('Pro') ? 'Pro' : 'Team';
       else {
-        const plan = prompt.match(/^Price of (\w+)/)[1];
+        const plan = prompt.match(/^Price of (\w+)/)?.[1];
         const price = prompt.match(new RegExp(`The ${plan} plan is (\\$\\d+)`))?.[1];
         text = !price ? 'I do not know.' : model.includes('haiku') ? 'It is fairly cheap.' : `${plan} costs ${price} a month.`;
       }

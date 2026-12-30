@@ -59,19 +59,23 @@ node src/cli.js prune examples/agent.js    # this example uses fakes: no API key
 ```
 
 ```
-  needed      llm messages.create
-  needed      tool search_docs
-  not needed  tool search_news
-  not needed  tool fetch_reviews
-  needed      llm messages.create #2
-  too big     tool search_docs: 1% of its result was enough
-  cheaper ok  llm messages.create: claude-haiku-5-5 instead of claude-sonnet-5-6
-  needs more  llm messages.create #2: claude-haiku-5-5 is not enough
+  needed       llm messages.create
+  needed       tool search_docs
+  not needed   tool search_news
+  not needed   tool fetch_reviews
+  needed       llm messages.create #2
+  trimming     tool search_docs: finding how much of its result is used
+  too big      tool search_docs: 1% of its result was enough
+  cheaper ok   llm messages.create: claude-haiku-5-5 instead of claude-sonnet-5-6
+  needs more   llm messages.create #2: claude-haiku-5-5 is not enough
+  final check  6 fresh runs with all cuts
 
 saves per run, of $0.0025:
-  drop 2 unneeded               214ms, 465 tok, $0.0009 (38%)
+  drop 2 unneeded               217ms, 465 tok, $0.0009 (38%)
   trim 1 big result, up to      708 tok, $0.0014 (57%)
   cheaper model for 1           <$0.0001 (1%)
+
+final check: with all cuts, 6 of 6 fresh runs passed
 ```
 
 **How it works.** A step's result is emptied (or shrunk by halves, or the call is moved to another model)
@@ -90,17 +94,28 @@ go over by one rerun. Calls to models without a known price are counted but not 
   it with `tool()`: code that is not traced cannot be frozen.
 - **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
 - **Trim savings are a ceiling.** They show how much of a result went unused, not which part to cut next time.
-- **Models vary.** Use `--tries 3` to require several passes in a row.
+- **Models vary.** While searching, one pass is enough and recorded replies are reused. At the end, all cuts
+  together are run 3 times per input with every model call made again (`--confirm n`), and the pass count is
+  reported. If any fail, the original agent is run as often for comparison. Use `--tries 3` for a stricter search.
 - Cheaper models are only tried on calls made through `wrap(client)`.
 - `untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
 
-Options: `--models a,b`, `--tries n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
-`prune(agent, { runs, pass, freeze, models, tries, maxCost })`. The agent is called with the `meta.input`
+Options: `--models a,b`, `--tries n`, `--confirm n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
+`prune(agent, { runs, pass, freeze, models, tries, confirm, maxCost })`. The agent is called with the `meta.input`
 you recorded: `trace(name, () => agent(input), { meta: { input } })`.
 
 ### On a real model
 
-[examples/real/support.js](examples/real/support.js) is a small support agent on Claude. It makes paid API
+Free, on your own machine: [examples/local.js](examples/local.js) is a small support agent on a local model.
+It needs [Ollama](https://ollama.com) running and a model of about 2.5 GB.
+
+```bash
+ollama pull qwen3:4b
+node src/cli.js record examples/local.js
+node src/cli.js prune examples/local.js
+```
+
+[examples/real/support.js](examples/real/support.js) is the same agent on Claude. It makes paid API
 calls; `--max-cost` limits what prune spends.
 
 ```bash

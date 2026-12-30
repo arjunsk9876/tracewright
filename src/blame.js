@@ -33,7 +33,7 @@ function createMeter({ maxCost, maxReruns }) {
       for (const s of spans) {
         if (s.kind !== 'llm' || s.replayed || s.overridden) continue;
         if (typeof s.cost === 'number') this.spent += s.cost;
-        else this.unpriced++;
+        else if (s.status !== 'error') this.unpriced++;
       }
     },
   };
@@ -47,7 +47,7 @@ function createMeter({ maxCost, maxReruns }) {
 function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
   const input = base.meta?.input;
   const memos = Array.from({ length: tries }, () => new Map());
-  return async (swap, models = {}) => {
+  const attempt = async (swap, models = {}) => {
     let id;
     for (let i = 0; i < tries; i++) {
       meter.check();
@@ -73,6 +73,26 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       if (i === tries - 1) return { ok: true, id, spans };
     }
   };
+  /** How many of `times` runs pass when every model call is made again. */
+  attempt.sample = async (times, swap, models = {}) => {
+    let passed = 0;
+    for (let i = 0; i < times; i++) {
+      meter.check();
+      meter.reruns++;
+      let id;
+      try {
+        const answer = await trace(base.name, (h) => ((id = h.id), agent(input)), {
+          dir, replay: base, swap, models, freeze, fresh: true, meta: { input, [label]: base.id },
+        });
+        if (await pass(answer, input)) passed++;
+      } catch {
+        // A crash is a failed run.
+      }
+      meter.add(mustLoad(dir, id).spans);
+    }
+    return passed;
+  };
+  return attempt;
 }
 
 const LIMITS = { maxCost: 1, maxReruns: 200 };
@@ -118,6 +138,16 @@ function empty(v) {
   return null;
 }
 
+/** Empty some model text. JSON stays JSON, so an agent that parses the reply gets empty values, not a crash. */
+function hush(text) {
+  if (!/^\s*[{[]/.test(text)) return '';
+  try {
+    return JSON.stringify(empty(JSON.parse(text)));
+  } catch {
+    return '';
+  }
+}
+
 /**
  * A model reply that says nothing. Ids, roles and stop reasons stay, so code that reads the reply
  * still works; text goes, and so do requests to call tools.
@@ -125,7 +155,7 @@ function empty(v) {
 function silent(v) {
   if (!v || typeof v !== 'object') return empty(v);
   const walk = (x, key) => {
-    if (typeof x === 'string') return ['text', 'content', 'output_text', 'arguments'].includes(key) ? '' : x;
+    if (typeof x === 'string') return ['text', 'content', 'output_text', 'arguments'].includes(key) ? hush(x) : x;
     if (Array.isArray(x)) {
       return x.filter((i) => !['tool_use', 'function_call', 'thinking', 'redacted_thinking'].includes(i?.type)).map((i) => walk(i));
     }
@@ -245,14 +275,14 @@ async function trimStep(c, s) {
  * or maxReruns and reports what it has; the last rerun can go slightly over.
  */
 export async function prune(agent, {
-  run, runs = [run], pass, dir = defaultDir(), tries = 1, freeze = [], trim = true, models = [],
+  run, runs = [run], pass, dir = defaultDir(), tries = 1, freeze = [], trim = true, models = [], confirm = 3,
   maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, onStep,
 }) {
   const meter = createMeter({ maxCost, maxReruns });
   const cases = runs.map((id) => {
     const base = mustLoad(dir, id);
     const attempt = rerunner(agent, base, { pass, dir, tries, freeze, label: 'prune', meter });
-    return { base, keys: byKey(base), swap: {}, last: null, attempt };
+    return { base, keys: byKey(base), swap: {}, models: {}, last: null, attempt };
   });
   const prices = priceList();
   const removable = [];
@@ -285,7 +315,7 @@ export async function prune(agent, {
   const report = (extra) => {
     const ms = removable.reduce((n, s) => n + s.ms, 0);
     const { reruns, spent, unpriced } = meter;
-    return { before, removable, needed, untested, trimmed, cheaper, saved: { ...saved, ms }, reruns, spent, unpriced, inputs: cases.length, ...extra };
+    return { before, removable, needed, untested, trimmed, cheaper, saved: { ...saved, ms }, reruns, spent, unpriced, inputs: cases.length, ...(confirmed ? { confirmed } : {}), ...extra };
   };
 
   const keys = [...new Set(cases.flatMap((c) => [...c.keys.keys()]))];
@@ -333,6 +363,7 @@ export async function prune(agent, {
     for (const key of keys) {
       const uses = usesOf(key).filter((u) =>
         u.s.kind !== 'llm' && !u.s.stream && isLeaf(u) && JSON.stringify(u.s.output).length >= TRIM_MIN_CHARS);
+      if (uses.length) onStep?.({ ...describe(key, uses[0]), verdict: 'trimming' });
       const ratios = [];
       for (const { c, s } of uses) {
         const ratio = await trimStep(c, s);
@@ -375,6 +406,7 @@ export async function prune(agent, {
         for (const { c, s, last: r } of results) {
           // Keep the cheaper model's own answer for the tests that follow.
           c.swap = { ...c.swap, [s.seq]: r.spans.find((x) => x.seq === s.seq) };
+          c.models[s.seq] = { kind: s.kind, name: s.name, model };
           c.last = r.id;
         }
         cheaper.push(step);
@@ -382,6 +414,25 @@ export async function prune(agent, {
         break;
       }
     }
+  };
+
+  // The search above reuses recorded replies and accepts one lucky pass. This does neither.
+  let confirmed;
+  const confirmAll = async () => {
+    const sample = async (changed) => {
+      let passed = 0;
+      for (const c of cases) {
+        const swap = Object.fromEntries(Object.entries(c.swap).filter(([seq]) => !c.models[seq]));
+        passed += await (changed ? c.attempt.sample(confirm, swap, c.models) : c.attempt.sample(confirm, {}));
+      }
+      return passed;
+    };
+    const runs = confirm * cases.length;
+    onStep?.({ verdict: 'final check', runs });
+    const result = { runs, passed: await sample(true) };
+    confirmed = result;
+    // Is it the cuts, or does the original agent fail as often?
+    if (result.passed < runs) result.original = await sample(false);
   };
 
   try {
@@ -394,6 +445,7 @@ export async function prune(agent, {
     await stage('drop', dropSteps);
     if (trim) await stage('trim', trimSteps);
     if (models.length) await stage('models', downgradeModels);
+    if (confirm > 0 && (removable.length || trimmed.length || cheaper.length)) await confirmAll();
   } catch (err) {
     if (err instanceof LimitReached) return report({ stopped: err.message });
     throw err;

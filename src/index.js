@@ -188,7 +188,7 @@ export async function span(kind, name, fn, opts = {}) {
   // When a result has been changed, a cached parent would hide the change from everything inside it,
   // and a span with no recorded input cannot be checked for staleness. Run both live.
   const unsafe = run.whatIf && prior && (!prior.inputHash || run.replay.spans.some((s) => s.parent === prior.id));
-  if (prior && !unsafe && !rec.remodeled && prior.endSeq <= run.replay.from) {
+  if (prior && !unsafe && !rec.remodeled && !(run.fresh && kind === 'llm') && prior.endSeq <= run.replay.from) {
     if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
     else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
     else return serveRecorded(run, prior, rec);
@@ -323,6 +323,7 @@ export async function trace(name, fn, opts = {}) {
     freeze: new Set(opts.freeze),
     frozen: new Map(),
     memo: opts.memo || null,
+    fresh: Boolean(opts.fresh), // ask models again even when the input is unchanged
     memoSeen: new Map(),
   };
   appendEvent(dir, id, {

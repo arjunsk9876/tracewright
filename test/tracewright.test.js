@@ -557,3 +557,35 @@ test('prune empties a model reply without breaking its shape, and separates API 
   assert.ok(!blocked.needed.some((s) => s.key.endsWith('#1')), 'a rate limit is not proof the step is needed');
   rmSync(dir, { recursive: true });
 });
+
+test('prune keeps a JSON model reply parseable when it empties it', async () => {
+  const dir = tmp();
+  const client = wrap({ chat: { completions: { create: async ({ ask }) => ({
+    choices: [{ message: { role: 'assistant', content: JSON.stringify({ answer: `re: ${ask}` }) }, finish_reason: 'stop' }],
+  }) } } });
+  const say = async (ask) => JSON.parse((await client.chat.completions.create({ ask })).choices[0].message.content).answer;
+  const agent = async () => { await say('chatter'); return say('answer'); };
+  const [run] = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { run, dir, pass: (out) => out === 're: answer' });
+  assert.deepEqual([report.removable.length, report.needed.length], [1, 1]);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune runs the final agent fresh and reports cuts that only passed by luck', async () => {
+  const dir = tmp();
+  // Right every time with the hint; without it, right once and then wrong.
+  let lucky = 1;
+  const client = wrap({ messages: { create: async ({ hint }) => ({ content: [{ type: 'text', text: hint || lucky-- > 0 ? 'right' : 'wrong' }] }) } });
+  const hint = tool('hint', async () => 'the hint');
+  const agent = async () => (await client.messages.create({ hint: await hint() })).content[0].text;
+  const [run] = await recordAll(dir, agent, [1]);
+  const opts = { run, dir, pass: (out) => out === 'right' };
+  const report = await prune(agent, opts);
+  assert.equal(report.removable[0].name, 'hint');
+  assert.deepEqual(report.confirmed, { runs: 3, passed: 0, original: 3 });
+
+  lucky = Infinity;
+  assert.deepEqual((await prune(agent, opts)).confirmed, { runs: 3, passed: 3 });
+  assert.equal((await prune(agent, { ...opts, confirm: 0 })).confirmed, undefined);
+  rmSync(dir, { recursive: true });
+});

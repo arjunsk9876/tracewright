@@ -18,6 +18,7 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --models <a,b>    also try these cheaper models    --run <id>        only this run (repeatable)
       --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
       --no-trim         skip trimming big results        --json            print the full report
+      --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
   tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
   tracewright ls [--all] [--dir <path>]                  list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
@@ -40,7 +41,7 @@ function parse(argv) {
     else if (a === '--json') flags.json = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
-    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -172,6 +173,12 @@ async function record(dir, [file, ...inputs]) {
   }
 }
 
+function count(value, flag) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${flag} needs a whole number, got "${value}"`);
+  return n;
+}
+
 async function runPrune(dir, [file], flags) {
   const check = await loadCheck(file);
   let runs = flags.runs;
@@ -192,8 +199,9 @@ async function runPrune(dir, [file], flags) {
     runs, dir, pass: check.pass, freeze: check.freeze, trim: !flags.noTrim,
     tries: Number(flags.tries) || 1,
     models: flags.models?.split(',') ?? check.models,
+    ...(flags.confirm !== undefined ? { confirm: count(flags.confirm, '--confirm') } : {}),
     ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
-    onStep: (s) => say(`  ${s.verdict.padEnd(10)}  ${describeStep(s)}`),
+    onStep: (s) => say(`  ${s.verdict.padEnd(11)}  ${describeStep(s)}`),
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   if (report.reason) return console.log(report.reason);
@@ -211,12 +219,23 @@ async function runPrune(dir, [file], flags) {
   line(`cheaper model for ${cheaper.length}`, cheaper, amount(saved.models ?? {}));
   if (!removable.length && !trimmed.length && !cheaper.length) console.log('  nothing to cut');
   console.log('');
-  console.log(`${reruns} reruns, ${usd(spent)} of model calls${unpriced ? `, plus ${unpriced} calls with no known price` : ''}`);
+  if (report.confirmed) {
+    const { runs: total, passed, original } = report.confirmed;
+    console.log(`final check: with all cuts, ${passed} of ${total} fresh runs passed`);
+    if (original !== undefined) {
+      console.log(original > passed
+        ? `the original agent passed ${original} of ${total}: these cuts make it less reliable`
+        : `the original agent passed ${original} of ${total}: it is no more reliable than the cut one`);
+    }
+  }
+  console.log(`${reruns} reruns, ${usd(spent)} of model calls${unpriced ? `, plus ${unpriced} call${unpriced > 1 ? 's' : ''} with no known price` : ''}`);
   if (report.stopped) console.log(report.stopped);
 }
 
 function describeStep(s) {
+  if (s.verdict === 'final check') return `${s.runs} fresh runs with all cuts`;
   const name = clean(`${s.kind} ${s.name}${s.key.endsWith('#1') ? '' : ` ${s.key.slice(s.key.lastIndexOf('#'))}`}`);
+  if (s.verdict === 'trimming') return `${name}: finding how much of its result is used`;
   if (s.verdict === 'too big') return `${name}: ${Math.max(1, Math.round(s.used * 100))}% of its result was enough`;
   if (s.verdict === 'cheaper ok') return `${name}: ${s.to} instead of ${s.from}`;
   if (s.verdict === 'needs more') return `${name}: ${s.to} is not enough`;
