@@ -262,7 +262,8 @@ async function runCheck(dir, [file], flags) {
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
   const baselineFile = resolve(file).replace(/\.[^./\\]+$/, '') + '.baseline.json';
-  const shown = relative(process.cwd(), baselineFile);
+  const near = relative(process.cwd(), baselineFile);
+  const shown = near.startsWith('..') ? baselineFile : near;
   const baseline = flags.save ? null : readBaseline(baselineFile);
   const inputs = mod.inputs ?? [undefined];
   const known = new Set(baseline?.map((r) => JSON.stringify(r.input ?? null)));

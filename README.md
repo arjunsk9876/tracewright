@@ -185,7 +185,7 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 
 Early: version 0.1, not on npm yet.
 
-- `prune` and `flaky` have been run on a real local model (Qwen3 4B).
+- `prune`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
 - The Anthropic SDK (1.25.0) has been tested against a stand-in for the API, not yet with real Claude replies.
 - The OpenAI SDK should work but has not been tested.
 

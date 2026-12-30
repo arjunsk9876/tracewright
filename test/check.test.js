@@ -95,7 +95,7 @@ test('the check command: baseline, exit codes, CI and --save', () => {
 
   [code, out] = cli();
   assert.equal(code, 0);
-  assert.match(out, /saved to/);
+  assert.ok(out.includes(`saved to ${saved}:`), 'the full path when it is outside this folder');
   const first = readFileSync(saved, 'utf8');
   assert.deepEqual(JSON.parse(first), { inputs: [{ input: 'q', passed: 5, total: 5 }] });
 
