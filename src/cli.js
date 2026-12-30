@@ -257,7 +257,7 @@ async function runPrune(dir, [file], flags) {
     models: flags.models?.split(',') ?? check.models,
     ...(flags.confirm !== undefined ? { confirm: count(flags.confirm, '--confirm') } : {}),
     ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
-    onStep: (s) => say(`  ${s.verdict.padEnd(11)}  ${describeStep(s)}`),
+    onStep: (s) => say(`  ${(s.repeated ? 'repeated' : s.verdict).padEnd(11)}  ${describeStep(s)}`),
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   if (report.reason) return console.log(report.reason);
@@ -276,8 +276,9 @@ async function runPrune(dir, [file], flags) {
   if (!removable.length && !trimmed.length && !cheaper.length) console.log('  nothing to cut');
   console.log('');
   if (report.confirmed) {
-    const { runs: total, passed, original } = report.confirmed;
+    const { runs: total, passed, applied, original } = report.confirmed;
     console.log(`final check: with all cuts, ${passed} of ${total} fresh runs passed`);
+    if (applied < total) console.log(`only ${applied} of ${total} reached every cut: the agent takes a different path each time, so trust this less`);
     if (original !== undefined) {
       console.log(original > passed
         ? `the original agent passed ${original} of ${total}: these cuts make it less reliable`
@@ -296,6 +297,8 @@ function describeStep(s) {
   if (s.verdict === 'cheaper ok') return `${name}: ${s.to} instead of ${s.from}`;
   if (s.verdict === 'needs more') return `${name}: ${s.to} is not enough`;
   if (s.verdict === 'error') return `${name}: ${s.to ?? 'a model call'} failed: ${clean(s.error ?? 'unknown error').slice(0, 100)}`;
+  if (s.repeated) return `${name}: same call and result as earlier in the run, so tell the model not to repeat it`;
+  if (s.extraSteps) return `${name}: without it the agent takes extra steps`;
   return name;
 }
 
@@ -303,7 +306,7 @@ async function runBlame(dir, [file, good, bad], flags) {
   const check = await loadCheck(file);
   if (!good || !bad) throw new Error('blame <check.js> <goodRun> <badRun>');
   const report = await blame(check.agent, { good, bad, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1 });
-  for (const t of report.tried) console.log(`swap step ${t.seq} ${clean(t.name)}: ${t.fixes ? 'fixes it' : 'still broken'}`);
+  for (const t of report.tried) console.log(`swap step ${t.seq} ${clean(t.name)}: ${t.fixes ? 'fixes it' : t.lucky ? 'passes, but so do later steps without it' : 'still broken'}`);
   if (!report.culprit) return console.log(report.reason);
   console.log('');
   printCulprit(report.culprit);

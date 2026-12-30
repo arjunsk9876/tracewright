@@ -139,12 +139,17 @@ export async function span(kind, name, fn, opts = {}) {
   if (opts.billing) rec.billing = opts.billing;
 
   const prior = run.replay?.bySeq.get(seq);
+  // Changes are placed by step number, or as "the 2nd call to search" when the path can vary.
+  const type = `${kind} ${name}`;
+  const nthOfType = (run.typeCounts.get(type) ?? 0) + 1;
+  run.typeCounts.set(type, nthOfType);
+  const at = run.byOccurrence ? `${type} #${nthOfType}` : seq;
 
   // Swap: serve this step's result from another run's recording (used by blame).
   // Only if it is still the same step: a changed result can send the agent down another path.
-  if (run.swap[seq]?.kind === kind && run.swap[seq].name === name) {
-    const from = run.swap[seq];
-    if (prior) run.seq += descendants(run.replay.spans, prior).length;
+  if (run.swap[at]?.kind === kind && run.swap[at].name === name) {
+    const from = run.swap[at];
+    if (prior?.kind === kind && prior.name === name) run.seq += descendants(run.replay.spans, prior).length;
     const { output, stream, chunks, final } = from;
     const usage = from.usage ?? from.cachedUsage;
     appendEvent(run.dir, run.id, {
@@ -177,7 +182,7 @@ export async function span(kind, name, fn, opts = {}) {
   }
 
   // Remodel: make this one call with another model (used by prune).
-  const other = run.models[seq];
+  const other = run.models[at];
   if (other?.kind === kind && other.name === name && opts.withModel) {
     fn = opts.withModel(other.model);
     rec.model = other.model;
@@ -188,7 +193,7 @@ export async function span(kind, name, fn, opts = {}) {
   // When a result has been changed, a cached parent would hide the change from everything inside it,
   // and a span with no recorded input cannot be checked for staleness. Run both live.
   const unsafe = run.whatIf && prior && (!prior.inputHash || run.replay.spans.some((s) => s.parent === prior.id));
-  if (prior && !unsafe && !rec.remodeled && !(run.fresh && kind === 'llm') && prior.endSeq <= run.replay.from) {
+  if (prior && !unsafe && !rec.remodeled && !(kind === 'llm' && seq > run.freshAfter) && prior.endSeq <= run.replay.from) {
     if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
     else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
     else return serveRecorded(run, prior, rec);
@@ -323,7 +328,10 @@ export async function trace(name, fn, opts = {}) {
     freeze: new Set(opts.freeze),
     frozen: new Map(),
     memo: opts.memo || null,
-    fresh: Boolean(opts.fresh), // ask models again even when the input is unchanged
+    // Ask models again after this step number, even when the input is unchanged. `true` means all of them.
+    freshAfter: opts.fresh === true ? -1 : opts.fresh ?? Infinity,
+    byOccurrence: Boolean(opts.byOccurrence),
+    typeCounts: new Map(),
     memoSeen: new Map(),
   };
   appendEvent(dir, id, {

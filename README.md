@@ -149,6 +149,8 @@ node src/cli.js record examples/local.js
 node src/cli.js prune examples/local.js
 ```
 
+In `examples/picks-tools.js` the model decides which tool to use next. Run it the same way.
+
 **Claude.** The same agent, with paid API calls.
 
 ```bash

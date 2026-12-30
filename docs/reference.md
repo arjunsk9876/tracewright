@@ -26,6 +26,15 @@ go over by one rerun. Calls to models without a known price are counted but not 
 - Cheaper models are only tried on calls made through `wrap(client)`.
 - `untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
 
+**When the model picks the tools.** The path can change from run to run, so:
+
+- A cut that makes the agent take extra steps counts as `needed`, even if the answer is still right.
+- `repeated` means the agent made the same tool call earlier in the run and got the same result.
+- The final check places each cut by occurrence ("the 1st call to search_docs"), not by step number. If the agent
+  skipped a cut step in some runs, it tells you how many runs reached every cut.
+- A tool called with an input seen in the recording answers from it. A new input runs the tool for real, unless
+  it is in `freeze`.
+
 Options: `--models a,b`, `--tries n`, `--confirm n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
 `prune(agent, { runs, pass, freeze, models, tries, confirm, maxCost })`. The agent is called with the `meta.input`
 you recorded: `trace(name, () => agent(input), { meta: { input } })`.
@@ -52,6 +61,9 @@ and reports the first swap that fixes the answer.
 
 The warnings above apply here too. It tests one step at a time, so two steps that are only wrong together
 are not found.
+
+Swapping a step makes the model calls after it run again, and they may pass by luck. So when a swap works, the
+bad run is also tried without it. If that can pass too, the step is not blamed.
 
 Reruns made by `prune`, `flaky` and `blame` are hidden from `ls`; use `ls --all` to see them.
 

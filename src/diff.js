@@ -6,10 +6,19 @@ const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
 const tokens = (s) => totalTokens(s?.usage);
 const dur = (s) => (s?.end ? s.end - s.start : 0);
 
+// Fields a model API fills in anew on every call. They say nothing about what the model did.
+const PER_CALL = new Set(['id', 'created', 'created_at', 'system_fingerprint', 'signature', 'encrypted_content', 'usage', 'tool_call_id', 'tool_use_id', 'call_id', 'item_id']);
+function essence(v) {
+  if (Array.isArray(v)) return v.map(essence);
+  if (!v || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.entries(v).filter(([k]) => !PER_CALL.has(k)).map(([k, x]) => [k, essence(x)]));
+}
+
 function compare(a, b) {
   const changes = [];
-  if (!same(a.input, b.input)) changes.push('input');
-  if (!same(a.output, b.output)) changes.push('output');
+  const sameIn = a.kind === 'llm' ? (x, y) => same(essence(x), essence(y)) : same;
+  if (!sameIn(a.input, b.input)) changes.push('input');
+  if (!sameIn(a.output, b.output)) changes.push('output');
   if (a.status !== b.status) changes.push('status');
   else if (!same(a.error, b.error)) changes.push('error');
   return changes;

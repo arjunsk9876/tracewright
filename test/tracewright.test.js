@@ -583,10 +583,10 @@ test('prune runs the final agent fresh and reports cuts that only passed by luck
   const opts = { run, dir, pass: (out) => out === 'right' };
   const report = await prune(agent, opts);
   assert.equal(report.removable[0].name, 'hint');
-  assert.deepEqual(report.confirmed, { runs: 3, passed: 0, original: 3 });
+  assert.deepEqual(report.confirmed, { runs: 3, passed: 0, applied: 3, original: 3 });
 
   lucky = Infinity;
-  assert.deepEqual((await prune(agent, opts)).confirmed, { runs: 3, passed: 3 });
+  assert.deepEqual((await prune(agent, opts)).confirmed, { runs: 3, passed: 3, applied: 3 });
   assert.equal((await prune(agent, { ...opts, confirm: 0 })).confirmed, undefined);
   rmSync(dir, { recursive: true });
 });

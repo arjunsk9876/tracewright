@@ -49,7 +49,21 @@ function createMeter({ maxCost, maxReruns }) {
  */
 function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
   const input = base.meta?.input;
-  const memos = Array.from({ length: tries }, () => new Map());
+  // Tools answer from the recording even when the agent calls them in another order.
+  const recorded = () => {
+    const parents = new Set(base.spans.map((s) => s.parent));
+    const seen = new Map();
+    const memo = new Map();
+    for (const s of base.spans) {
+      if (s.kind === 'llm' || !s.inputHash) continue;
+      const call = `${s.kind}|${s.name}|${s.inputHash}`;
+      const nth = seen.get(call) ?? 0;
+      seen.set(call, nth + 1);
+      if (!parents.has(s.id) && replayable(s, s.kind, s.name)) memo.set(`${call}|${nth}`, s);
+    }
+    return memo;
+  };
+  const memos = Array.from({ length: tries }, recorded);
   const attempt = async (swap, models = {}) => {
     let id;
     for (let i = 0; i < tries; i++) {
@@ -76,9 +90,13 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       if (i === tries - 1) return { ok: true, id, spans };
     }
   };
-  /** Run `times` times with every model call made again. Returns the ids that passed and failed. */
-  attempt.sample = async (times, swap, models = {}, onRun) => {
-    const out = { passed: [], failed: [] };
+  /**
+   * Run `times` times with every model call made again (or only those after step `fresh`). Changes are
+   * keyed by occurrence, like "tool search #1", since a fresh run may take its steps in another order.
+   * Returns the ids that passed and failed, and how many runs reached every change.
+   */
+  attempt.sample = async (times, { swap = {}, models = {}, fresh = true, untilPass = false, onRun } = {}) => {
+    const out = { passed: [], failed: [], applied: 0 };
     for (let i = 0; i < times; i++) {
       meter.check();
       meter.reruns++;
@@ -86,7 +104,7 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       let ok = false;
       try {
         const answer = await trace(base.name, (h) => ((id = h.id), agent(input)), {
-          dir, replay: base, swap, models, freeze, fresh: true, meta: { input, [label]: base.id },
+          dir, replay: base, swap, models, freeze, fresh, byOccurrence: true, memo: recorded(), meta: { input, [label]: base.id },
         });
         ok = Boolean(await pass(answer, input));
       } catch {
@@ -98,7 +116,10 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       const error = ok ? undefined : apiError(spans);
       if (error) throw new ModelFailed(`a model call failed: ${error}`);
       out[ok ? 'passed' : 'failed'].push(id);
+      const reached = byKey({ spans });
+      if (Object.keys(swap).every((k) => reached.get(k)?.overridden) && Object.keys(models).every((k) => reached.get(k)?.remodeled)) out.applied++;
       onRun?.(ok, id);
+      if (ok && untilPass) break;
     }
     return out;
   };
@@ -127,19 +148,25 @@ export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries 
   );
 
   const tried = [];
-  for (const { a: x, b: y } of suspects) {
+  for (const { a: x, b: y, changes } of suspects) {
     let result;
+    let lucky = false;
     try {
       result = await attempt({ [y.seq]: x });
+      // The swap made later model calls run again. If they can also pass without the swap, it proves nothing.
+      if (result.ok && b.spans.some((s) => s.kind === 'llm' && s.seq > y.seq)) {
+        lucky = (await attempt.sample(Math.max(3, tries), { fresh: y.seq, untilPass: true })).passed.length > 0;
+      }
     } catch (err) {
       if (err instanceof LimitReached) return { culprit: null, reason: err.message, tried };
       throw err;
     }
-    const { ok, id } = result;
-    tried.push({ seq: y.seq, kind: y.kind, name: y.name, fixes: ok, run: id });
+    const { id } = result;
+    const ok = result.ok && !lucky;
+    tried.push({ seq: y.seq, kind: y.kind, name: y.name, fixes: ok, ...(lucky ? { lucky } : {}), run: id });
     if (ok) {
       // Same input, different result: the step itself varies, nothing before it is to blame.
-      const sameInput = Boolean(x.inputHash) && x.inputHash === y.inputHash;
+      const sameInput = Boolean(x.inputHash) && !changes.includes('input');
       return { culprit: { seq: y.seq, kind: y.kind, name: y.name, bad: y.output ?? y.error, good: x.output, sameInput, run: id }, tried };
     }
   }
@@ -163,9 +190,11 @@ export async function flaky(agent, {
     const result = { run: id, input: base.meta?.input, ...seen };
     inputs.push(result);
     try {
-      await rerunner(agent, base, { pass, dir, tries: 1, freeze, label: 'flaky', meter }).sample(times, {}, {}, (ok, r) => {
-        seen[ok ? 'passed' : 'failed'].push(r);
-        onRun?.(ok, r, result);
+      await rerunner(agent, base, { pass, dir, tries: 1, freeze, label: 'flaky', meter }).sample(times, {
+        onRun: (ok, r) => {
+          seen[ok ? 'passed' : 'failed'].push(r);
+          onRun?.(ok, r, result);
+        },
       });
       if (seen.passed.length && seen.failed.length) {
         result.blame = await blame(agent, { good: seen.passed[0], bad: seen.failed[0], pass, dir, tries, freeze, meter });
@@ -234,6 +263,21 @@ const blank = (s) => {
 const apiError = (spans) => spans.find((s) => s.kind === 'llm' && s.status === 'error')?.error?.message;
 
 /** Steps keyed so the same one can be found in another run: "tool fetch_page #2". */
+/** Model and tool calls in a run. More of them after a cut means the agent worked around it. */
+const workOf = (spans) => spans.filter((s) => s.kind === 'llm' || s.kind === 'tool').length;
+
+/** Try a cut. Passing by doing more work does not count: the agent needed what was cut. */
+async function tryCut(c, next) {
+  const result = await c.attempt(next);
+  if (!result.ok || workOf(result.spans) <= c.steps) return result;
+  return { ...result, ok: false, extraSteps: true };
+}
+
+/** Did this run already make the same tool call and get the same result? */
+const isRepeat = (run, s) => s.kind === 'tool' && Boolean(s.inputHash) && run.spans.some((x) =>
+  x.seq < s.seq && x.kind === 'tool' && x.name === s.name && x.inputHash === s.inputHash
+  && JSON.stringify(x.output) === JSON.stringify(s.output));
+
 function byKey(run) {
   const seen = new Map();
   return new Map(run.spans.map((s) => {
@@ -295,9 +339,10 @@ async function trimStep(c, s) {
     kept.fill(false, from, to);
     const output = build(parts.filter((_, i) => kept[i]));
     const next = { ...c.swap, [s.seq]: { kind: s.kind, name: s.name, output } };
-    const result = await c.attempt(next);
+    const result = await tryCut(c, next);
     if (result.ok) {
       c.swap = next;
+      c.steps = workOf(result.spans);
       c.last = result.id;
       return;
     }
@@ -334,7 +379,7 @@ export async function prune(agent, {
   const cases = runs.map((id) => {
     const base = mustLoad(dir, id);
     const attempt = rerunner(agent, base, { pass, dir, tries, freeze, label: 'prune', meter });
-    return { base, keys: byKey(base), swap: {}, models: {}, last: null, attempt };
+    return { base, keys: byKey(base), swap: {}, models: {}, last: null, attempt, steps: workOf(base.spans) };
   });
   const prices = priceList();
   const removable = [];
@@ -385,21 +430,24 @@ export async function prune(agent, {
       let last;
       for (const { c, s } of uses) {
         const next = { ...c.swap, [s.seq]: blank(s) };
-        last = await c.attempt(next);
+        last = await tryCut(c, next);
         if (!last.ok) break;
-        results.push({ c, s, next, id: last.id });
+        results.push({ c, s, next, id: last.id, steps: workOf(last.spans) });
       }
-      const step = describe(key, uses[0]);
+      const step = { ...describe(key, uses[0]), ...(last.extraSteps ? { extraSteps: true } : {}) };
       const error = last.ok ? undefined : apiError(last.spans);
       const verdict = last.ok ? 'not needed' : error ? 'error' : last.unreached ? 'untested' : 'needed';
+      // Emptying a repeated call often fails, since the model just asks again. The repeat is still waste.
+      if (!last.ok && uses.every(({ c, s }) => isRepeat(c.base, s))) step.repeated = true;
       onStep?.({ ...step, verdict, error });
       if (!last.ok) {
         if (verdict === 'needed') needed.push(step);
         else untested.push({ ...step, ...(error ? { error } : {}) });
         continue;
       }
-      for (const { c, s, next, id } of results) {
+      for (const { c, s, next, id, steps } of results) {
         c.swap = next;
+        c.steps = steps;
         c.last = id;
         const inside = new Set([s.id]);
         for (const x of c.base.spans) if (inside.has(x.parent)) inside.add(x.id);
@@ -472,19 +520,23 @@ export async function prune(agent, {
   let confirmed;
   const confirmAll = async () => {
     const sample = async (changed) => {
-      let passed = 0;
+      const sum = { passed: 0, applied: 0 };
       for (const c of cases) {
+        // By occurrence, not step number: see attempt.sample.
+        const keyed = (changes) => Object.fromEntries([...c.keys].filter(([, s]) => changes[s.seq]).map(([key, s]) => [key, changes[s.seq]]));
         const swap = Object.fromEntries(Object.entries(c.swap).filter(([seq]) => !c.models[seq]));
-        passed += (await (changed ? c.attempt.sample(confirm, swap, c.models) : c.attempt.sample(confirm, {}))).passed.length;
+        const { passed, applied } = await c.attempt.sample(confirm, changed ? { swap: keyed(swap), models: keyed(c.models) } : {});
+        sum.passed += passed.length;
+        sum.applied += applied;
       }
-      return passed;
+      return sum;
     };
     const runs = confirm * cases.length;
     onStep?.({ verdict: 'final check', runs });
-    const result = { runs, passed: await sample(true) };
+    const result = { runs, ...(await sample(true)) };
     confirmed = result;
     // Is it the cuts, or does the original agent fail as often?
-    if (result.passed < runs) result.original = await sample(false);
+    if (result.passed < runs) result.original = (await sample(false)).passed;
   };
 
   try {

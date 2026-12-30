@@ -25,9 +25,9 @@ const reviews = `Customer reviews
 "Support answered the same day." "I wish there were more themes."
 `;
 
-const searchDocs = tool('search_docs', async (_topic) => docs);
-const searchNews = tool('search_news', async (_topic) => news);
-const fetchReviews = tool('fetch_reviews', async (_topic) => reviews);
+export const searchDocs = tool('search_docs', async (_topic) => docs);
+export const searchNews = tool('search_news', async (_topic) => news);
+export const fetchReviews = tool('fetch_reviews', async (_topic) => reviews);
 
 export const inputs = ['How much is Pro for one person?', 'Which plan has single sign-on, and what does it cost?'];
 
