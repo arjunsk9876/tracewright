@@ -1,5 +1,6 @@
 import { mkdirSync, appendFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { totalTokens } from './usage.js';
 
 export const ID_RE = /^[\w.-]+$/;
 
@@ -31,6 +32,8 @@ export function loadRun(dir, id) {
     from: null,
     spans: [],
   };
+  const spans = new Map();
+  let pid = null;
   for (const line of readFileSync(file, 'utf8').split('\n')) {
     if (!line) continue;
     let ev;
@@ -45,16 +48,38 @@ export function loadRun(dir, id) {
       run.meta = ev.meta || {};
       run.replayOf = ev.replayOf ?? null;
       run.from = ev.from ?? null;
+      pid = ev.pid ?? null;
+    } else if (ev.t === 'span_start') {
+      if (!spans.has(ev.id)) spans.set(ev.id, { ...ev, t: 'span', status: 'running', end: null });
     } else if (ev.t === 'span') {
-      run.spans.push(ev);
+      spans.set(ev.id, { ...spans.get(ev.id), ...ev });
     } else if (ev.t === 'run_end') {
       run.end = ev.end;
       run.status = ev.status;
       run.error = ev.error || null;
     }
   }
-  run.spans.sort((a, b) => a.seq - b.seq);
+  run.spans = [...spans.values()].sort((a, b) => a.seq - b.seq);
+  // No run_end and the recording process is gone: it was killed or crashed.
+  if (run.status === 'running' && pid && !isAlive(pid)) {
+    run.status = 'interrupted';
+    run.end = Math.max(run.start, ...run.spans.map((s) => s.end ?? s.start));
+    for (const s of run.spans) {
+      if (s.status !== 'running') continue;
+      s.status = 'interrupted';
+      s.end = run.end;
+    }
+  }
   return run;
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
 }
 
 export function summarize(run) {
@@ -64,7 +89,7 @@ export function summarize(run) {
   let errors = 0;
   let lastEnd = run.start;
   for (const s of run.spans) {
-    if (s.usage) tokens += (s.usage.input || 0) + (s.usage.output || 0);
+    tokens += totalTokens(s.usage);
     if (typeof s.cost === 'number') {
       cost += s.cost;
       hasCost = true;
@@ -76,7 +101,7 @@ export function summarize(run) {
     id: run.id,
     name: run.name,
     start: run.start,
-    duration: (run.end ?? lastEnd) - run.start,
+    duration: (run.end ?? (run.status === 'running' ? Date.now() : lastEnd)) - run.start,
     status: run.status,
     error: run.error,
     replayOf: run.replayOf,

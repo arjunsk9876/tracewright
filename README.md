@@ -10,6 +10,7 @@ Local-first debugger for LLM agent runs. Zero dependencies, no account, nothing 
 node examples/demo.js          # records three fake agent runs
 node src/cli.js ui --open      # viewer at http://localhost:7777
 node src/cli.js ls
+node src/cli.js show            # latest run in the terminal (--step 2 for details)
 node src/cli.js diff <runA> <runB>
 ```
 
@@ -32,7 +33,15 @@ await trace('my-agent', async () => {
 });
 ```
 
-Usage objects with `input_tokens/output_tokens` or `prompt_tokens/completion_tokens` are recognized.
+Usage objects with `input_tokens/output_tokens` or `prompt_tokens/completion_tokens` are recognized,
+including prompt-cache counts. Price cache tokens with `cacheRead` / `cacheWrite`; without them they are
+billed at the `input` price.
+
+### Streaming
+
+If a wrapped call returns an async iterable (an SDK stream, an async generator), iterate it as usual:
+tracewright records the chunks, text and usage as they pass. A stream you stop reading early is marked
+partial. OpenAI only reports usage on streams if you ask (`stream_options: { include_usage: true }`).
 Outside a `trace()` every wrapper is a plain passthrough, so instrumented code is safe to ship.
 
 ## Replay
@@ -44,8 +53,18 @@ await trace('my-agent', agent, { replay: 'r-abc123', from: 3 });
 Spans that finished before step 3 return their recorded output without running. Step 3 onward runs live.
 The viewer shows a copy-paste snippet for any step you click.
 
+A step before `from` still runs live, and is tagged in the viewer, if:
+
+- its input changed since the recording (pass `match: 'position'` to ignore inputs, for example when
+  they contain timestamps or random ids);
+- the recording is incomplete: it failed, was truncated (over `maxField`), or was a partly read stream.
+
+A replayed stream can be iterated (and `finalMessage()` / `finalChatCompletion()` called if the original
+had them), but other SDK stream methods such as `.on()` are not recreated. Recorded values are plain JSON,
+so class instances and dates come back as plain objects and strings.
+
 Caveat: steps are numbered in start order, so replay assumes the agent calls spans in the same order up to `from`.
-Spans that ran concurrently, or code that branches on randomness before `from`, can misalign; mismatched spans simply run live.
+Spans that ran concurrently, or code that branches on randomness before `from`, can misalign; mismatched spans run live.
 
 ## Storage
 
@@ -63,6 +82,6 @@ npm test
 
 ## Roadmap
 
-OpenAI/Anthropic client auto-instrumentation, Python SDK, live streaming of in-flight spans, search across runs, trace export/import.
+OpenAI/Anthropic client auto-instrumentation, Python SDK, search across runs, trace export/import.
 
 MIT

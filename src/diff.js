@@ -1,9 +1,10 @@
 import { summarize } from './store.js';
+import { totalTokens } from './usage.js';
 
 const key = (s) => `${s.kind}:${s.name}`;
 const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
-const tokens = (s) => (s?.usage ? (s.usage.input || 0) + (s.usage.output || 0) : 0);
-const dur = (s) => (s ? s.end - s.start : 0);
+const tokens = (s) => totalTokens(s?.usage);
+const dur = (s) => (s?.end ? s.end - s.start : 0);
 
 function compare(a, b) {
   const changes = [];

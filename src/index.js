@@ -1,12 +1,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendEvent, defaultDir, loadRun } from './store.js';
+import { createCollector, wrapStream, replayStream, isStream } from './stream.js';
+import { normUsage, costOf } from './usage.js';
 
 const als = new AsyncLocalStorage();
 
 const config = {
   dir: null,
-  /** { [model]: { input, output } } in USD per 1M tokens. Empty by default: set your own. */
+  /**
+   * { [model]: { input, output, cacheRead?, cacheWrite? } } in USD per 1M tokens.
+   * Cache prices fall back to the input price. Empty by default: set your own.
+   */
   prices: {},
   /** Fields larger than this (serialized chars) are stored as a truncated preview. */
   maxField: 100_000,
@@ -18,12 +23,11 @@ export function configure(options = {}) {
   if (options.maxField !== undefined) config.maxField = options.maxField;
 }
 
-/** Turn any value into plain JSON: handles errors, bigint, functions, circular refs. */
-export function plain(value, max = config.maxField) {
+/** Serialize any value to a JSON string: handles errors, bigint, functions, circular refs. */
+function serialize(value) {
   const ancestors = [];
-  let s;
   try {
-    s = JSON.stringify(value, function (_key, v) {
+    return JSON.stringify(value, function (_key, v) {
       if (typeof v === 'bigint') return `${v}n`;
       if (typeof v === 'function') return `[Function ${v.name || 'anonymous'}]`;
       if (v instanceof Error) return { name: v.name, message: v.message, stack: v.stack };
@@ -35,25 +39,76 @@ export function plain(value, max = config.maxField) {
       return v;
     });
   } catch {
-    s = JSON.stringify(String(value));
+    return JSON.stringify(String(value));
   }
+}
+
+function fromJson(s, max) {
   if (s === undefined) return null;
   if (s.length > max) return { __truncated: true, length: s.length, preview: s.slice(0, max) };
   return JSON.parse(s);
 }
 
-function normUsage(u) {
-  if (!u || typeof u !== 'object') return null;
-  const input = u.input_tokens ?? u.prompt_tokens ?? u.inputTokens ?? u.promptTokens;
-  const output = u.output_tokens ?? u.completion_tokens ?? u.outputTokens ?? u.completionTokens;
-  if (input == null && output == null) return null;
-  return { input: input || 0, output: output || 0 };
+/** Turn any value into plain JSON, truncating oversized values to a preview. */
+export function plain(value, max = config.maxField) {
+  return fromJson(serialize(value), max);
 }
 
-function costOf(model, usage) {
-  const p = model && config.prices[model];
-  if (!p || !usage) return null;
-  return ((usage.input * (p.input || 0)) + (usage.output * (p.output || 0))) / 1e6;
+/** Hash of the full serialized value, so changes past the truncation point are still seen. */
+const hashOf = (json) => createHash('sha256').update(json ?? '').digest('hex').slice(0, 16);
+
+/** A recorded span can stand in for a live call only if it holds the complete result. */
+function replayable(prior, kind, name) {
+  if (!prior || prior.kind !== kind || prior.name !== name) return false;
+  if (prior.status !== 'ok' || prior.partial) return false;
+  if (prior.output?.__truncated) return false;
+  if (prior.stream && (prior.chunks?.__truncated || prior.final?.__truncated)) return false;
+  return true;
+}
+
+function sameInput(prior, hash, input) {
+  if (prior.inputHash) return prior.inputHash === hash;
+  // Runs recorded before input hashes existed.
+  return JSON.stringify(prior.input ?? null) === JSON.stringify(input ?? null);
+}
+
+/** Spans nested under `root`, in start order. */
+function descendants(spans, root) {
+  const ids = new Set([root.id]);
+  return spans.filter((s) => {
+    if (!ids.has(s.parent)) return false;
+    ids.add(s.id);
+    return true;
+  });
+}
+
+/** Copy a recorded span (and its children) into the current run without executing it. */
+function serveRecorded(run, prior, rec) {
+  const now = Date.now();
+  const ids = new Map();
+  const copy = (s, id, seq, parent) => {
+    const { usage, cost, cachedUsage, replayMiss, ...rest } = s;
+    const used = usage ?? cachedUsage;
+    appendEvent(run.dir, run.id, {
+      ...rest,
+      id,
+      seq,
+      parent,
+      start: now,
+      end: now,
+      endSeq: run.seq,
+      replayed: true,
+      ...(used ? { cachedUsage: used } : {}),
+    });
+  };
+  const children = descendants(run.replay.spans, prior);
+  const assigned = children.map(() => run.seq++);
+  ids.set(prior.id, rec.id);
+  children.forEach((s, i) => ids.set(s.id, `s${assigned[i]}`));
+  copy(prior, rec.id, rec.seq, rec.parent);
+  children.forEach((s, i) => copy(s, ids.get(s.id), assigned[i], ids.get(s.parent)));
+  if (prior.stream) return replayStream(prior);
+  return structuredClone(prior.output);
 }
 
 /**
@@ -68,34 +123,25 @@ export async function span(kind, name, fn, opts = {}) {
   const { run } = ctx;
   const seq = run.seq++;
   const rec = { t: 'span', id: `s${seq}`, seq, parent: ctx.parent, kind, name, start: Date.now() };
-  if (opts.input !== undefined) rec.input = plain(opts.input);
+  let inputHash;
+  if (opts.input !== undefined) {
+    const json = serialize(opts.input);
+    inputHash = hashOf(json);
+    rec.input = fromJson(json, config.maxField);
+    rec.inputHash = inputHash;
+  }
   if (opts.model) rec.model = opts.model;
 
   // Replay: serve spans that finished before `from` from the earlier run.
   const prior = run.replay?.bySeq.get(seq);
-  if (
-    prior &&
-    prior.kind === kind &&
-    prior.name === name &&
-    prior.status !== 'error' &&
-    prior.endSeq <= run.replay.from
-  ) {
-    const now = Date.now();
-    for (const s of run.replay.spans) {
-      if (s.seq < seq || s.seq >= prior.endSeq) continue;
-      const { usage, cost, ...rest } = s;
-      appendEvent(run.dir, run.id, {
-        ...rest,
-        parent: s.seq === seq ? ctx.parent : s.parent,
-        start: now,
-        end: now,
-        replayed: true,
-        ...(usage ? { cachedUsage: usage } : {}),
-      });
-    }
-    run.seq = prior.endSeq;
-    return structuredClone(prior.output);
+  if (prior && prior.endSeq <= run.replay.from) {
+    if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
+    else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
+    else return serveRecorded(run, prior, rec);
   }
+
+  // Written up front so the viewer can show the step while it is still running.
+  appendEvent(run.dir, run.id, { ...rec, t: 'span_start' });
 
   const attrs = {};
   const handle = {
@@ -103,24 +149,61 @@ export async function span(kind, name, fn, opts = {}) {
     usage: (u) => void (rec.usage = normUsage(u)),
     model: (m) => void (rec.model = m),
   };
-  try {
-    const result = await als.run({ run, parent: rec.id }, () => fn(handle));
-    rec.output = plain(result);
-    rec.status = 'ok';
-    if (kind === 'llm') {
-      rec.usage ??= normUsage(opts.usage ? opts.usage(result) : result?.usage);
-      rec.cost = costOf(rec.model, rec.usage);
-    }
-    return result;
-  } catch (err) {
-    rec.status = 'error';
-    rec.error = plain(err);
-    throw err;
-  } finally {
+  const inside = { run, parent: rec.id };
+
+  const finish = (status) => {
+    rec.status = status;
     rec.end = Date.now();
     rec.endSeq = run.seq;
+    if (kind === 'llm') rec.cost = costOf(config.prices, rec.model, rec.usage);
     if (Object.keys(attrs).length) rec.attrs = attrs;
-    appendEvent(run.dir, run.id, rec);
+    // The input is already on disk in span_start.
+    const { input, ...done } = rec;
+    appendEvent(run.dir, run.id, done);
+  };
+  const fail = (err) => {
+    rec.error = plain(err);
+    finish('error');
+  };
+  const usageFrom = (result, fallback) => {
+    if (kind === 'llm') rec.usage ??= normUsage(opts.usage ? opts.usage(result) : result?.usage) ?? fallback;
+  };
+
+  try {
+    const result = await als.run(inside, () => fn(handle));
+    if (isStream(result)) {
+      rec.stream = true;
+      const collector = createCollector(config.maxField, plain);
+      const done = (final, partial = false) => {
+        run.open.delete(flush);
+        const out = collector.result();
+        rec.output = plain(final ?? out.output);
+        rec.chunks = out.chunks;
+        if (final !== undefined) rec.final = plain(final);
+        rec.partial = partial;
+        usageFrom(final, normUsage(out.usage));
+        finish('ok');
+      };
+      const flush = () => done(undefined, true);
+      run.open.add(flush);
+      return wrapStream(result, {
+        context: (f) => als.run(inside, f),
+        chunk: collector.add,
+        done,
+        fail: (err) => {
+          run.open.delete(flush);
+          rec.output = plain(collector.result().output);
+          fail(err);
+        },
+      });
+    }
+    rec.output = plain(result);
+    usageFrom(result, null);
+    finish('ok');
+    return result;
+  } catch (err) {
+    fail(err);
+    throw err;
   }
 }
 
@@ -129,9 +212,10 @@ const NOOP_HANDLE = { set() {}, usage() {}, model() {} };
 /**
  * Run fn as one traced agent run. Returns fn's result.
  *
- * opts: { dir, id, meta, replay: runId | run object, from: seq }
+ * opts: { dir, id, meta, replay: runId | run object, from: seq, match: 'input' | 'position' }
  *   replay + from: spans that completed before step `from` are served from the earlier
- *   run instead of re-executed; everything from `from` onward runs live.
+ *   run instead of re-executed; everything from `from` onward runs live. A span whose
+ *   input changed also runs live, unless match is 'position'.
  */
 export async function trace(name, fn, opts = {}) {
   const dir = opts.dir || config.dir || defaultDir();
@@ -145,22 +229,28 @@ export async function trace(name, fn, opts = {}) {
       spans: prev.spans,
       bySeq: new Map(prev.spans.map((s) => [s.seq, s])),
       from: opts.from ?? Infinity,
+      matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay };
+  const run = { id, dir, seq: 0, replay, open: new Set() };
   appendEvent(dir, id, {
     t: 'run',
     id,
     name,
     start: Date.now(),
+    pid: process.pid,
     meta: plain(opts.meta || {}),
     ...(prev ? { replayOf: prev.id, from: opts.from ?? null } : {}),
   });
+  // Streams nobody finished reading are recorded as partial.
+  const flushOpen = () => run.open.forEach((flush) => flush());
   try {
     const result = await als.run({ run, parent: null }, () => fn({ id }));
+    flushOpen();
     appendEvent(dir, id, { t: 'run_end', end: Date.now(), status: 'ok' });
     return result;
   } catch (err) {
+    flushOpen();
     appendEvent(dir, id, { t: 'run_end', end: Date.now(), status: 'error', error: plain(err) });
     throw err;
   }

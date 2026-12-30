@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,5 +128,115 @@ test('server serves api and rejects non-loopback hosts', async () => {
   });
   assert.equal(evil, 403);
   await new Promise((r) => server.close(r));
+  rmSync(dir, { recursive: true });
+});
+
+const collect = async (stream) => {
+  const out = [];
+  for await (const c of stream) out.push(c);
+  return out;
+};
+
+test('records a streamed call and replays it as a stream', async () => {
+  const dir = tmp();
+  configure({ prices: { m: { input: 2, output: 10, cacheRead: 1 } } });
+  let calls = 0;
+  const events = [
+    { type: 'message_start', message: { usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 1000 } } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hel' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'lo' } },
+    { type: 'message_delta', usage: { output_tokens: 50 } },
+  ];
+  const ask = llm('s', async () => { calls++; return (async function* () { yield* events; })(); }, { model: 'm' });
+  const agent = async () => collect(await ask('q'));
+  let first;
+  await trace('t', async (h) => { first = h.id; return agent(); }, { dir });
+  const s = loadRun(dir, first).spans[0];
+  assert.equal(s.output.text, 'hello');
+  assert.deepEqual(s.usage, { input: 100, output: 50, cacheRead: 1000 });
+  assert.ok(Math.abs(s.cost - 0.0017) < 1e-9);
+  assert.equal(s.input[0], 'q');
+  const again = await trace('t', agent, { dir, replay: first });
+  assert.deepEqual(again, events);
+  assert.equal(calls, 1);
+  rmSync(dir, { recursive: true });
+});
+
+test('partly read and unread streams are partial and are not replayed', async () => {
+  const dir = tmp();
+  let calls = 0;
+  const ask = llm('s', async () => { calls++; return (async function* () { yield 'a'; yield 'b'; })(); });
+  const agent = async () => {
+    for await (const _ of await ask(1)) break;
+    await ask(2);
+  };
+  let first;
+  await trace('t', async (h) => { first = h.id; await agent(); }, { dir });
+  assert.deepEqual(loadRun(dir, first).spans.map((s) => [s.status, s.partial]), [['ok', true], ['ok', true]]);
+  await trace('t', agent, { dir, replay: first });
+  assert.equal(calls, 4);
+  rmSync(dir, { recursive: true });
+});
+
+test('stream helpers like finalMessage are recorded and replayed', async () => {
+  const dir = tmp();
+  const final = { content: 'done', usage: { input_tokens: 3, output_tokens: 4 } };
+  class Stream {
+    #final = final;
+    async *[Symbol.asyncIterator]() {}
+    async finalMessage() { return this.#final; }
+  }
+  const ask = llm('s', async () => new Stream());
+  const agent = async () => (await ask()).finalMessage();
+  let first;
+  await trace('t', async (h) => { first = h.id; await agent(); }, { dir });
+  const s = loadRun(dir, first).spans[0];
+  assert.deepEqual([s.output, s.usage, s.partial], [final, { input: 3, output: 4 }, false]);
+  assert.deepEqual(await trace('t', agent, { dir, replay: first }), final);
+  rmSync(dir, { recursive: true });
+});
+
+test('replay runs live when input changed or the recording is truncated', async () => {
+  const dir = tmp();
+  let calls = 0;
+  const echo = tool('echo', async (x) => { calls++; return x; });
+  const big = 'x'.repeat(200_000);
+  let first;
+  await trace('t', async (h) => { first = h.id; await echo('old'); await echo(big); }, { dir });
+  let second;
+  const out = await trace('t', async (h) => { second = h.id; return [await echo('new'), await echo(big)]; }, { dir, replay: first });
+  assert.equal(out[0], 'new');
+  assert.equal(out[1], big, 'agent must never receive the truncated preview');
+  assert.equal(calls, 4);
+  assert.deepEqual(loadRun(dir, second).spans.map((s) => s.replayMiss), ['input changed', 'no complete recording']);
+  assert.equal(await trace('t', () => echo('new'), { dir, replay: first, match: 'position' }), 'old');
+  rmSync(dir, { recursive: true });
+});
+
+test('OpenAI cached tokens are not counted twice', async () => {
+  const dir = tmp();
+  const ask = llm('a', async () => ({ usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 80 } } }));
+  let id;
+  await trace('t', async (h) => { id = h.id; await ask(); }, { dir });
+  assert.deepEqual(loadRun(dir, id).spans[0].usage, { input: 20, output: 5, cacheRead: 80 });
+  assert.equal(listRuns(dir)[0].tokens, 105);
+  rmSync(dir, { recursive: true });
+});
+
+test('in-flight spans are visible, and a dead process shows as interrupted', async () => {
+  const dir = tmp();
+  let id;
+  await trace('t', async (h) => {
+    id = h.id;
+    await span('tool', 'slow', async () => {
+      const r = loadRun(dir, id);
+      assert.deepEqual([r.status, r.spans[0].status, r.spans[0].end], ['running', 'running', null]);
+    });
+  }, { dir });
+  const script = `import { trace, span } from ${JSON.stringify(new URL('../src/index.js', import.meta.url).href)};
+    await trace('k', () => span('tool', 'hang', async () => process.exit(0)), { dir: ${JSON.stringify(dir)}, id: 'killed' });`;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script]);
+  const r = loadRun(dir, 'killed');
+  assert.deepEqual([r.status, r.spans[0].status], ['interrupted', 'interrupted']);
   rmSync(dir, { recursive: true });
 });

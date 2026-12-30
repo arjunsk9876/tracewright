@@ -5,66 +5,47 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tracewright</title>
 <style>
-  :root {
-    --bg:#0e1116; --panel:#151a21; --panel2:#1b222b; --line:#262e38; --text:#e6edf3; --mute:#8b949e;
-    --llm:#a78bfa; --tool:#2dd4bf; --step:#60a5fa; --other:#94a3b8;
-    --ok:#3fb950; --err:#f85149; --warn:#d29922;
-    font-family: ui-sans-serif, -apple-system, "Segoe UI", sans-serif; font-size: 13px;
-  }
+  :root { color-scheme: light dark; font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; --line: rgba(128,128,128,.3); --hover: rgba(128,128,128,.12); --bar: rgba(128,128,128,.6); --err: #c0392b; }
   * { box-sizing: border-box; }
-  body { margin:0; height:100vh; display:grid; grid-template-columns:300px 1fr; background:var(--bg); color:var(--text); }
-  code, pre, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
-  aside { border-right:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
-  aside header { padding:14px 16px; border-bottom:1px solid var(--line); }
-  aside h1 { margin:0; font-size:15px; letter-spacing:.02em; }
-  aside .dir { color:var(--mute); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:280px 1fr; background:Canvas; color:CanvasText; }
+  h1, h2, h3, h4 { margin:0; font-size:13px; }
+  pre, select, button { font:inherit; }
+  aside { border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  aside header, .head { padding:12px 16px; border-bottom:1px solid var(--line); }
+  .dir, .sub, .meta, .stat span, .k, .dur, .tag, .empty { opacity:.6; }
+  .dir { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #runs { overflow:auto; flex:1; }
-  .run { padding:10px 16px; border-bottom:1px solid var(--line); cursor:pointer; }
-  .run:hover { background:var(--panel2); }
-  .run.sel { background:var(--panel2); box-shadow: inset 3px 0 var(--step); }
-  .run .top { display:flex; align-items:center; gap:8px; }
-  .run .name { font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .run .sub { color:var(--mute); margin-top:3px; display:flex; gap:10px; flex-wrap:wrap; }
-  .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); flex:none; }
-  .dot.error { background:var(--err); } .dot.running { background:var(--warn); animation:pulse 1s infinite; }
-  @keyframes pulse { 50% { opacity:.3; } }
+  .run { padding:8px 16px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .run:hover, .run.sel, .row:hover, .row.sel, .drow:hover, .drow.sel { background:var(--hover); }
+  .run .top { display:flex; gap:8px; }
+  .run .name { font-weight:700; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sub, .meta { display:flex; gap:12px; flex-wrap:wrap; }
   main { overflow:auto; min-width:0; }
-  .empty { color:var(--mute); padding:60px 40px; line-height:1.6; }
-  .head { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
-  .head h2 { margin:0; font-size:16px; }
-  .stat { display:flex; flex-direction:column; } .stat b { font-size:15px; } .stat span { color:var(--mute); font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
+  .empty { padding:40px; }
+  .head { display:flex; gap:20px; align-items:center; flex-wrap:wrap; }
+  .stat { display:flex; gap:6px; } .stat b { font-weight:400; } .stat span { order:-1; }
   .spacer { flex:1; }
-  select { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
-  .legend { display:flex; gap:14px; padding:10px 24px; color:var(--mute); }
-  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
-  .rows { padding:0 24px 12px; }
-  .row { display:grid; grid-template-columns:minmax(180px,34%) 1fr 74px; align-items:center; gap:12px; height:30px; cursor:pointer; border-radius:4px; }
-  .row:hover, .row.sel { background:var(--panel2); }
-  .row .label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .row .label .k { color:var(--mute); margin-right:6px; }
-  .track { position:relative; height:14px; background:rgba(255,255,255,.03); border-radius:3px; }
-  .bar { position:absolute; top:0; bottom:0; border-radius:3px; min-width:3px; }
-  .bar.replayed { background-image:repeating-linear-gradient(45deg,rgba(0,0,0,.35) 0 4px,transparent 4px 8px); opacity:.7; }
-  .bar.error { outline:2px solid var(--err); }
-  .row .dur { text-align:right; color:var(--mute); }
-  .tag { font-size:10px; padding:1px 6px; border-radius:9px; border:1px solid var(--line); color:var(--mute); margin-left:6px; }
-  .tag.err { color:var(--err); border-color:var(--err); } .tag.rep { color:var(--warn); border-color:var(--warn); }
-  .detail { border-top:1px solid var(--line); padding:16px 24px 40px; }
-  .detail h3 { margin:0 0 4px; font-size:14px; } .detail .meta { color:var(--mute); margin-bottom:12px; display:flex; gap:16px; flex-wrap:wrap; }
-  .detail h4 { margin:14px 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
-  pre { margin:0; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow:auto; max-height:320px; white-space:pre-wrap; word-break:break-word; }
+  .rows { padding:8px 16px; }
+  .row { display:grid; grid-template-columns:minmax(180px,34%) 1fr 74px; align-items:center; gap:12px; height:26px; cursor:pointer; }
+  .label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .k { margin-right:6px; }
+  .track { position:relative; height:8px; }
+  .bar { position:absolute; top:0; bottom:0; background:var(--bar); min-width:2px; }
+  .bar.replayed { opacity:.4; }
+  .bar.error { background:var(--err); }
+  .dur { text-align:right; }
+  .tag { margin-left:8px; } .tag::before { content:'['; } .tag::after { content:']'; }
+  .tag.err { color:var(--err); opacity:1; }
+  .detail { border-top:1px solid var(--line); padding:12px 16px 40px; }
+  .detail h4 { margin:14px 0 4px; }
+  pre { margin:0; border:1px solid var(--line); padding:8px 10px; overflow:auto; max-height:320px; white-space:pre-wrap; word-break:break-word; }
   pre.err { border-color:var(--err); }
   .snippet { display:flex; gap:8px; align-items:flex-start; }
   .snippet pre { flex:1; max-height:none; }
-  button { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
-  button:hover { border-color:var(--mute); }
   .two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  .banner { margin:12px 24px 0; padding:10px 14px; border-radius:6px; background:var(--panel2); border:1px solid var(--line); }
-  .st { font-weight:700; width:14px; display:inline-block; text-align:center; }
-  .st.same { color:var(--mute); } .st.changed { color:var(--warn); } .st.added { color:var(--ok); } .st.removed { color:var(--err); }
-  .delta.up { color:var(--err); } .delta.down { color:var(--ok); }
-  .drow { display:grid; grid-template-columns:28px 1fr auto; gap:10px; align-items:center; height:30px; padding:0 24px; cursor:pointer; }
-  .drow:hover, .drow.sel { background:var(--panel2); }
+  .banner { padding:8px 16px; border-bottom:1px solid var(--line); }
+  .st { width:14px; display:inline-block; text-align:center; }
+  .drow { display:grid; grid-template-columns:28px 1fr auto; gap:10px; align-items:center; height:26px; padding:0 16px; cursor:pointer; }
   .drow.same { opacity:.55; }
 </style>
 </head>
@@ -93,10 +74,10 @@ function h(tag, props, ...kids) {
 const ms = (n) => (n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(2)}s`);
 const usd = (c) => (c == null ? '–' : '$' + (c < 0.01 ? c.toFixed(4) : c.toFixed(2)));
 const json = (v) => (v === undefined ? '' : JSON.stringify(v, null, 2));
-const KIND = { llm: 'var(--llm)', tool: 'var(--tool)', step: 'var(--step)' };
-const color = (k) => KIND[k] || 'var(--other)';
-const sdur = (s) => s.end - s.start;
-const stok = (s) => (s.usage ? (s.usage.input || 0) + (s.usage.output || 0) : 0);
+// Unfinished spans have no end yet: measure them up to now.
+const send = (s) => s.end ?? Date.now();
+const sdur = (s) => send(s) - s.start;
+const cacheNote = (u) => (u.cacheRead || u.cacheWrite ? ` (cache ${u.cacheRead || 0} read, ${u.cacheWrite || 0} write)` : '');
 
 const state = { runs: [], id: null, run: null, cmp: '', diff: null, span: null };
 
@@ -116,6 +97,7 @@ async function loadRun(id, keepSpan) {
   state.id = id;
   state.run = await api('/api/runs/' + encodeURIComponent(id));
   if (!keepSpan) state.span = null;
+  else if (state.span?.id) state.span = state.run.spans.find((s) => s.id === state.span.id) ?? null;
   state.diff = state.cmp ? await api(`/api/diff?a=${encodeURIComponent(id)}&b=${encodeURIComponent(state.cmp)}`) : null;
   renderRuns();
   renderMain();
@@ -126,11 +108,12 @@ function renderRuns() {
   box.replaceChildren(
     ...state.runs.map((r) =>
       h('div', { class: 'run' + (r.id === state.id ? ' sel' : ''), onclick: () => { state.cmp = ''; loadRun(r.id); } },
-        h('div', { class: 'top' }, h('span', { class: 'dot ' + r.status }), h('span', { class: 'name' }, r.name),
-          r.replayOf && h('span', { class: 'tag rep' }, 'replay')),
+        h('div', { class: 'top' }, h('span', { class: 'name' }, r.name),
+          r.replayOf && h('span', { class: 'tag' }, 'replay'),
+          r.status !== 'ok' && h('span', { class: 'tag' + (r.status === 'error' ? ' err' : '') }, r.status)),
         h('div', { class: 'sub mono' }, r.id),
         h('div', { class: 'sub' }, h('span', null, ms(r.duration)), h('span', null, `${r.spans} spans`),
-          h('span', null, `${r.tokens} tok`), h('span', null, usd(r.cost)), r.errors ? h('span', { style: 'color:var(--err)' }, `${r.errors} err`) : null)),
+          h('span', null, `${r.tokens} tok`), h('span', null, usd(r.cost)), r.errors ? h('span', null, `${r.errors} err`) : null)),
     ),
   );
   if (!state.runs.length) box.append(h('div', { class: 'empty' }, 'No runs yet.'));
@@ -176,16 +159,18 @@ function renderTimeline() {
   const run = state.run;
   const depth = depthOf(run.spans);
   const t0 = run.start;
-  const total = Math.max(1, Math.max(...run.spans.map((s) => s.end), run.end ?? 0) - t0);
-  const legend = h('div', { class: 'legend' }, ...['llm', 'tool', 'step'].map((k) => h('span', null, h('i', { style: `background:${color(k)}` }), k)));
+  const total = Math.max(1, Math.max(...run.spans.map(send), run.end ?? 0) - t0);
   const rows = run.spans.map((s) =>
     h('div', { class: 'row' + (state.span?.id === s.id ? ' sel' : ''), onclick: () => { state.span = s; renderMain(); } },
       h('div', { class: 'label', style: `padding-left:${depth(s) * 16}px` }, h('span', { class: 'k' }, s.kind), s.name,
-        s.status === 'error' && h('span', { class: 'tag err' }, 'error'), s.replayed && h('span', { class: 'tag rep' }, 'cached')),
+        s.status === 'error' && h('span', { class: 'tag err' }, 'error'),
+        (s.status === 'running' || s.status === 'interrupted') && h('span', { class: 'tag rep' }, s.status),
+        s.partial && h('span', { class: 'tag rep' }, 'partial stream'),
+        s.replayMiss && h('span', { class: 'tag rep' }, `ran live: ${s.replayMiss}`), s.replayed && h('span', { class: 'tag rep' }, 'cached')),
       h('div', { class: 'track' }, h('div', { class: 'bar' + (s.replayed ? ' replayed' : '') + (s.status === 'error' ? ' error' : ''),
-        style: `left:${((s.start - t0) / total) * 100}%;width:${Math.max(0.4, (sdur(s) / total) * 100)}%;background:${color(s.kind)}` })),
+        style: `left:${((s.start - t0) / total) * 100}%;width:${Math.max(0.4, (sdur(s) / total) * 100)}%` })),
       h('div', { class: 'dur mono' }, s.replayed ? 'cached' : ms(sdur(s)))));
-  const out = [legend, h('div', { class: 'rows' }, rows)];
+  const out = [h('div', { class: 'rows' }, rows)];
   if (state.span) out.push(renderDetail(state.span));
   return out;
 }
@@ -201,8 +186,8 @@ function renderDetail(s) {
   return h('div', { class: 'detail' },
     h('h3', null, `${s.kind}: ${s.name}`),
     h('div', { class: 'meta mono' },
-      ...[`step ${s.seq}`, s.replayed ? 'cached from earlier run' : ms(sdur(s)), s.model && `model ${s.model}`,
-        s.usage && `${s.usage.input} in / ${s.usage.output} out`, s.cost != null && usd(s.cost)]
+      ...[`step ${s.seq}`, s.replayed ? 'cached from earlier run' : ms(sdur(s)), s.stream && 'streamed', s.replayMiss && `ran live: ${s.replayMiss}`, s.model && `model ${s.model}`,
+        s.usage && `${s.usage.input} in / ${s.usage.output} out${cacheNote(s.usage)}`, s.cost != null && usd(s.cost)]
         .filter(Boolean).map((t) => h('span', null, t))),
     s.error && [h('h4', null, 'Error'), h('pre', { class: 'err' }, s.error.message ? `${s.error.name}: ${s.error.message}\n${s.error.stack || ''}` : json(s.error))],
     s.input !== undefined && [h('h4', null, 'Input'), h('pre', null, json(s.input))],
@@ -214,7 +199,7 @@ function renderDetail(s) {
 
 function delta(v, fmt) {
   if (!v) return null;
-  return h('span', { class: 'delta mono ' + (v > 0 ? 'up' : 'down') }, (v > 0 ? '+' : '−') + fmt(Math.abs(v)));
+  return h('span', { class: 'delta' }, (v > 0 ? '+' : '−') + fmt(Math.abs(v)));
 }
 
 function renderDiff() {
@@ -228,10 +213,10 @@ function renderDiff() {
     const s = r.b || r.a;
     return h('div', { class: 'drow ' + r.status + (state.span === r ? ' sel' : ''), onclick: () => { state.span = r; renderMain(); } },
       h('span', { class: 'st ' + r.status }, sym[r.status]),
-      h('span', null, h('span', { style: `color:${color(s.kind)}` }, s.kind + ' '), s.name, r.changes.length ? h('span', { class: 'tag' }, r.changes.join(', ')) : null),
+      h('span', null, h('span', { class: 'k' }, s.kind), s.name, r.changes.length ? h('span', { class: 'tag' }, r.changes.join(', ')) : null),
       h('span', null, delta(r.dTokens, (n) => n + ' tok'), ' ', delta(r.dDuration, ms)));
   });
-  const out = [banner, h('div', { style: 'padding:12px 0' }, rows)];
+  const out = [banner, h('div', { style: 'padding:8px 0' }, rows)];
   const sel = state.span;
   if (sel && sel.status !== undefined && sel.a !== undefined) {
     const side = (label, s) => h('div', null, h('h4', null, label),
