@@ -166,6 +166,7 @@ function renderTimeline() {
         s.status === 'error' && h('span', { class: 'tag err' }, 'error'),
         (s.status === 'running' || s.status === 'interrupted') && h('span', { class: 'tag rep' }, s.status),
         s.partial && h('span', { class: 'tag rep' }, 'partial stream'),
+        s.overridden && h('span', { class: 'tag' }, 'overridden'),
         s.replayMiss && h('span', { class: 'tag rep' }, `ran live: ${s.replayMiss}`), s.replayed && h('span', { class: 'tag rep' }, 'cached')),
       h('div', { class: 'track' }, h('div', { class: 'bar' + (s.replayed ? ' replayed' : '') + (s.status === 'error' ? ' error' : ''),
         style: `left:${((s.start - t0) / total) * 100}%;width:${Math.max(0.4, (sdur(s) / total) * 100)}%` })),

@@ -132,8 +132,18 @@ export async function span(kind, name, fn, opts = {}) {
   }
   if (opts.model) rec.model = opts.model;
 
-  // Replay: serve spans that finished before `from` from the earlier run.
   const prior = run.replay?.bySeq.get(seq);
+
+  // Override: the caller supplies this step's result; nothing runs.
+  if (Object.hasOwn(run.override, seq)) {
+    // Skip the numbers its children used, so later steps still line up.
+    if (prior) run.seq += descendants(run.replay.spans, prior).length;
+    const value = run.override[seq];
+    appendEvent(run.dir, run.id, { ...rec, output: plain(value), status: 'ok', end: rec.start, endSeq: run.seq, overridden: true });
+    return structuredClone(value);
+  }
+
+  // Replay: serve spans that finished before `from` from the earlier run.
   if (prior && prior.endSeq <= run.replay.from) {
     if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
     else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
@@ -212,7 +222,8 @@ const NOOP_HANDLE = { set() {}, usage() {}, model() {} };
 /**
  * Run fn as one traced agent run. Returns fn's result.
  *
- * opts: { dir, id, meta, replay: runId | run object, from: seq, match: 'input' | 'position' }
+ * opts: { dir, id, meta, replay: runId | run object, from: seq, match: 'input' | 'position',
+ *         override: { [seq]: value } }
  *   replay + from: spans that completed before step `from` are served from the earlier
  *   run instead of re-executed; everything from `from` onward runs live. A span whose
  *   input changed also runs live, unless match is 'position'.
@@ -232,7 +243,7 @@ export async function trace(name, fn, opts = {}) {
       matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay, open: new Set() };
+  const run = { id, dir, seq: 0, replay, override: opts.override || {}, open: new Set() };
   appendEvent(dir, id, {
     t: 'run',
     id,
@@ -254,6 +265,35 @@ export async function trace(name, fn, opts = {}) {
     appendEvent(dir, id, { t: 'run_end', end: Date.now(), status: 'error', error: plain(err) });
     throw err;
   }
+}
+
+// Client methods that make a model call.
+const MODEL_CALLS = new Set(['messages.create', 'beta.messages.create', 'chat.completions.create', 'responses.create']);
+const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
+
+/**
+ * Trace every model call made through an Anthropic or OpenAI style client:
+ *   const client = wrap(new Anthropic());
+ * The client is not modified, and outside a trace calls go straight through.
+ */
+export function wrap(client, path = '') {
+  return new Proxy(client, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof prop !== 'string') return value;
+      const full = path ? `${path}.${prop}` : prop;
+      if (typeof value === 'function' && MODEL_CALLS.has(full)) {
+        return (...args) => {
+          // Untraced, keep the SDK's own return type (it has extras like withResponse()).
+          if (!als.getStore()) return value.apply(target, args);
+          // Only the request body is recorded: per-request options can carry credentials.
+          return span('llm', full, () => value.apply(target, args), { input: [args[0]], model: args[0]?.model });
+        };
+      }
+      if (value && typeof value === 'object' && NAMESPACES.has(full)) return wrap(value, full);
+      return typeof value === 'function' && !path ? value.bind(target) : value;
+    },
+  });
 }
 
 /** Id of the active run, or null outside a trace. */

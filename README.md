@@ -12,7 +12,24 @@ node src/cli.js ui --open      # viewer at http://localhost:7777
 node src/cli.js ls
 node src/cli.js show            # latest run in the terminal (--step 2 for details)
 node src/cli.js diff <runA> <runB>
+node src/cli.js search "timeout"
 ```
+
+## Anthropic and OpenAI clients
+
+```js
+import { trace, wrap } from 'tracewright';
+
+const client = wrap(new Anthropic()); // or wrap(new OpenAI())
+
+await trace('my-agent', async () => {
+  await client.messages.create({ model, max_tokens, messages });
+});
+```
+
+`messages.create`, `beta.messages.create`, `chat.completions.create` and `responses.create` are recorded,
+streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
+a plain promise, so `.withResponse()` is only available outside one.
 
 ## Instrument your agent
 
@@ -66,6 +83,15 @@ so class instances and dates come back as plain objects and strings.
 Caveat: steps are numbered in start order, so replay assumes the agent calls spans in the same order up to `from`.
 Spans that ran concurrently, or code that branches on randomness before `from`, can misalign; mismatched spans run live.
 
+### What if this step had returned something else?
+
+```js
+await trace('my-agent', agent, { replay: 'r-abc123', override: { 2: { hits: [] } } });
+```
+
+Step 2 returns your value without running. Later steps are served from the recording only while their
+input is unchanged, so just the ones affected by your edit run live.
+
 ## Storage
 
 One JSONL file per run in `./.tracewright/runs/` (override with `TRACEWRIGHT_DIR` or `--dir`). Plain text, greppable, easy to commit as a fixture.
@@ -82,6 +108,6 @@ npm test
 
 ## Roadmap
 
-OpenAI/Anthropic client auto-instrumentation, Python SDK, search across runs, trace export/import.
+Python SDK, trace export/import.
 
 MIT

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configure, trace, span, llm, tool, plain } from '../src/index.js';
+import { configure, trace, span, llm, tool, plain, wrap } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
 import { createServer } from '../src/server.js';
@@ -238,5 +238,58 @@ test('in-flight spans are visible, and a dead process shows as interrupted', asy
   execFileSync(process.execPath, ['--input-type=module', '-e', script]);
   const r = loadRun(dir, 'killed');
   assert.deepEqual([r.status, r.spans[0].status], ['interrupted', 'interrupted']);
+  rmSync(dir, { recursive: true });
+});
+
+test('wrap traces client calls, streamed or not, without recording request options', async () => {
+  const dir = tmp();
+  class Messages {
+    #reply = 'hi';
+    create(params) {
+      const reply = this.#reply;
+      if (params.stream) return Promise.resolve((async function* () { yield reply; })());
+      return Object.assign(Promise.resolve({ reply, usage: { input_tokens: 1, output_tokens: 2 } }), { withResponse: () => 'raw' });
+    }
+  }
+  class Client {
+    messages = new Messages();
+    #key = 'k';
+    whoami() { return this.#key; }
+  }
+  const client = wrap(new Client());
+  assert.equal(client.whoami(), 'k');
+  assert.equal(client.messages.create({}).withResponse(), 'raw', 'untraced calls pass through');
+  let id;
+  await trace('t', async (h) => {
+    id = h.id;
+    await client.messages.create({ model: 'x' }, { headers: { authorization: 'secret' } });
+    await collect(await client.messages.create({ model: 'x', stream: true }));
+  }, { dir });
+  const { spans } = loadRun(dir, id);
+  assert.deepEqual(spans.map((s) => [s.kind, s.name, s.model]), [['llm', 'messages.create', 'x'], ['llm', 'messages.create', 'x']]);
+  assert.equal(spans[1].output.text, 'hi');
+  assert.ok(!JSON.stringify(spans).includes('secret'));
+  rmSync(dir, { recursive: true });
+});
+
+test('override swaps one result and only dependent steps run live', async () => {
+  const dir = tmp();
+  const calls = [];
+  const find = tool('find', async () => { calls.push('find'); return 'real'; });
+  const other = tool('other', async () => { calls.push('other'); return 1; });
+  const use = tool('use', async (x) => { calls.push('use'); return `got ${x}`; });
+  const agent = async () => {
+    const found = await find();
+    await other();
+    return use(found);
+  };
+  let first;
+  await trace('t', async (h) => { first = h.id; await agent(); }, { dir });
+  calls.length = 0;
+  let second;
+  const out = await trace('t', async (h) => { second = h.id; return agent(); }, { dir, replay: first, override: { 0: 'fake' } });
+  assert.equal(out, 'got fake');
+  assert.deepEqual(calls, ['use']);
+  assert.equal(loadRun(dir, second).spans[0].overridden, true);
   rmSync(dir, { recursive: true });
 });

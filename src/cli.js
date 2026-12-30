@@ -11,6 +11,7 @@ const USAGE = `tracewright: local debugger for LLM agent runs
   tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
   tracewright ls [--dir <path>]                          list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
+  tracewright search <text> [--dir <path>]               find steps mentioning text
   tracewright diff <runA> <runB> [--dir <path>]          compare two runs
 
 Traces live in ./.tracewright (override with --dir or TRACEWRIGHT_DIR).`;
@@ -46,6 +47,7 @@ function printTimeline(run) {
     const notes = [
       s.status !== 'ok' && s.status,
       s.replayed && 'cached',
+      s.overridden && 'overridden',
       s.partial && 'partial stream',
       s.replayMiss && `ran live: ${s.replayMiss}`,
       s.error?.message && clean(s.error.message).slice(0, 60),
@@ -74,6 +76,26 @@ function printStep(run, seq) {
     if (s[key] !== undefined) console.log(`\n${key}:\n${pretty(s[key])}`);
   }
   console.log(`\nreplay from here:\n  trace(${JSON.stringify(run.name)}, agent, { replay: '${run.id}', from: ${s.seq} })`);
+}
+
+function search(dir, text) {
+  const needle = text.toLowerCase();
+  let hits = 0;
+  for (const { id } of listRuns(dir)) {
+    for (const s of loadRun(dir, id).spans) {
+      for (const key of ['name', 'input', 'output', 'error', 'attrs']) {
+        if (s[key] === undefined) continue;
+        const hay = typeof s[key] === 'string' ? s[key] : JSON.stringify(s[key]);
+        const at = hay.toLowerCase().indexOf(needle);
+        if (at < 0) continue;
+        const around = hay.slice(Math.max(0, at - 30), at + needle.length + 30);
+        console.log(`${id}  step ${s.seq}  ${s.kind} ${clean(s.name)}  ${key}: ${clean(around)}`);
+        hits++;
+        break;
+      }
+    }
+  }
+  if (!hits) console.log(`no matches in ${dir}`);
 }
 
 function openBrowser(url) {
@@ -108,6 +130,11 @@ function main() {
     const run = loadRun(dir, id);
     if (!run) throw new Error(`run not found: ${id}`);
     return flags.step === undefined ? printTimeline(run) : printStep(run, flags.step);
+  }
+
+  if (cmd === 'search') {
+    if (!pos.length) throw new Error('search needs some text');
+    return search(dir, pos.join(' '));
   }
 
   if (cmd === 'diff') {
