@@ -42,7 +42,8 @@ export function costUnderPlans(spans, plans) {
   let priced = false;
   for (const s of spans) {
     if (s.kind !== 'llm' || !s.usage) continue;
-    const sub = plans[providerOf(s.model)]?.type === 'subscription';
+    // What the call's own credential says beats what was set by hand.
+    const sub = (s.billing ?? plans[providerOf(s.model)]?.type) === 'subscription';
     if (sub) covered++;
     if (typeof s.cost !== 'number') continue;
     priced = true;

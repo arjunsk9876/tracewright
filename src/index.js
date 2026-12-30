@@ -4,6 +4,9 @@ import { appendEvent, defaultDir, loadRun } from './store.js';
 import { createCollector, wrapStream, replayStream, isStream } from './stream.js';
 import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
+import { billingOf } from './billing.js';
+
+export { blame } from './blame.js';
 
 const als = new AsyncLocalStorage();
 
@@ -59,7 +62,7 @@ export function plain(value, max = config.maxField) {
 const hashOf = (json) => createHash('sha256').update(json ?? '').digest('hex').slice(0, 16);
 
 /** A recorded span can stand in for a live call only if it holds the complete result. */
-function replayable(prior, kind, name) {
+export function replayable(prior, kind, name) {
   if (!prior || prior.kind !== kind || prior.name !== name) return false;
   if (prior.status !== 'ok' || prior.partial) return false;
   if (prior.output?.__truncated) return false;
@@ -132,8 +135,21 @@ export async function span(kind, name, fn, opts = {}) {
     rec.inputHash = inputHash;
   }
   if (opts.model) rec.model = opts.model;
+  if (opts.billing) rec.billing = opts.billing;
 
   const prior = run.replay?.bySeq.get(seq);
+
+  // Swap: serve this step's result from another run's recording (used by blame).
+  if (Object.hasOwn(run.swap, seq)) {
+    const from = run.swap[seq];
+    if (prior) run.seq += descendants(run.replay.spans, prior).length;
+    const { output, stream, chunks, final, usage } = from;
+    appendEvent(run.dir, run.id, {
+      ...rec, output, status: 'ok', end: rec.start, endSeq: run.seq, overridden: true,
+      ...(stream ? { stream, chunks, final } : {}), ...(usage ? { cachedUsage: usage } : {}),
+    });
+    return stream ? replayStream(from) : structuredClone(output);
+  }
 
   // Override: the caller supplies this step's result; nothing runs.
   if (Object.hasOwn(run.override, seq)) {
@@ -145,7 +161,10 @@ export async function span(kind, name, fn, opts = {}) {
   }
 
   // Replay: serve spans that finished before `from` from the earlier run.
-  if (prior && prior.endSeq <= run.replay.from) {
+  // When a result has been changed, a cached parent would hide the change from everything inside it,
+  // and a span with no recorded input cannot be checked for staleness. Run both live.
+  const unsafe = run.whatIf && prior && (!prior.inputHash || run.replay.spans.some((s) => s.parent === prior.id));
+  if (prior && !unsafe && prior.endSeq <= run.replay.from) {
     if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
     else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
     else return serveRecorded(run, prior, rec);
@@ -244,7 +263,7 @@ export async function trace(name, fn, opts = {}) {
       matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay, override: opts.override || {}, open: new Set(), prices: readSettings().prices };
+  const run = { id, dir, seq: 0, replay, override: opts.override || {}, swap: opts.swap || {}, whatIf: Boolean(opts.override || opts.swap), open: new Set(), prices: readSettings().prices };
   appendEvent(dir, id, {
     t: 'run',
     id,
@@ -277,7 +296,7 @@ const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.c
  *   const client = wrap(new Anthropic());
  * The client is not modified, and outside a trace calls go straight through.
  */
-export function wrap(client, path = '') {
+export function wrap(client, path = '', billing = billingOf(client)) {
   return new Proxy(client, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
@@ -288,10 +307,10 @@ export function wrap(client, path = '') {
           // Untraced, keep the SDK's own return type (it has extras like withResponse()).
           if (!als.getStore()) return value.apply(target, args);
           // Only the request body is recorded: per-request options can carry credentials.
-          return span('llm', full, () => value.apply(target, args), { input: [args[0]], model: args[0]?.model });
+          return span('llm', full, () => value.apply(target, args), { input: [args[0]], model: args[0]?.model, billing });
         };
       }
-      if (value && typeof value === 'object' && NAMESPACES.has(full)) return wrap(value, full);
+      if (value && typeof value === 'object' && NAMESPACES.has(full)) return wrap(value, full, billing);
       return typeof value === 'function' && !path ? value.bind(target) : value;
     },
   });

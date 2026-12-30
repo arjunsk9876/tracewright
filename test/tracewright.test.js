@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configure, trace, span, llm, tool, plain, wrap } from '../src/index.js';
+import { configure, trace, span, llm, tool, plain, wrap, blame } from '../src/index.js';
 import { loadRun, listRuns } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
 import { costOf } from '../src/usage.js';
@@ -313,4 +313,43 @@ test('plans decide what a run costs you', () => {
   assert.equal(costUnderPlans(spans, {}).label, '$3.00');
   assert.equal(costUnderPlans(spans, { anthropic: { type: 'subscription' } }).label, '$2.00 + plan ($1.00 api)');
   assert.equal(costUnderPlans(spans.slice(0, 1), { anthropic: { type: 'subscription' } }).label, 'plan ($1.00 api)');
+});
+
+test('billing is detected from the client credential and never stored', async () => {
+  const dir = tmp();
+  const make = (extra) => wrap({ messages: { create: async () => ({ usage: { input_tokens: 1, output_tokens: 1 } }) }, ...extra });
+  let id;
+  await trace('t', async (h) => {
+    id = h.id;
+    await make({ apiKey: 'sk-ant-api03-SECRET' }).messages.create({ model: 'claude-sonnet-5-6' });
+    await make({ authToken: 'sk-ant-oat01-SECRET' }).messages.create({ model: 'claude-sonnet-5-6' });
+    await make({ apiKey: 'sk-ant-api03-SECRET', baseURL: 'http://localhost:4000' }).messages.create({ model: 'x' });
+  }, { dir });
+  const { spans } = loadRun(dir, id);
+  assert.deepEqual(spans.map((s) => s.billing), ['api', 'subscription', undefined]);
+  assert.ok(!JSON.stringify(spans).includes('SECRET'));
+  assert.equal(costUnderPlans(spans.slice(0, 1), { anthropic: { type: 'subscription' } }).value, 0);
+  rmSync(dir, { recursive: true });
+});
+
+test('blame finds the step that broke the run', async () => {
+  const dir = tmp();
+  let stale = false;
+  const calls = { a: 0 };
+  const a = tool('a', async () => { calls.a++; return stale ? 'other wording' : 'wording'; });
+  const price = tool('price', async () => (stale ? 10 : 20));
+  const write = tool('write', async (x, p) => `${x}: ${p}`);
+  const agent = () => span('step', 'root', async () => write(await a(), await price()));
+  let good, bad;
+  await trace('t', (h) => ((good = h.id), agent()), { dir });
+  stale = true;
+  await trace('t', (h) => ((bad = h.id), agent()), { dir });
+  calls.a = 0;
+  const report = await blame(agent, { good, bad, dir, pass: (out) => out.endsWith('20') });
+  assert.equal(report.culprit.name, 'price');
+  assert.deepEqual(report.tried.map((t) => [t.name, t.fixes]), [['a', false], ['price', true]]);
+  assert.equal(calls.a, 0, 'unchanged steps come from the recording');
+  const flaky = await blame(agent, { good, bad, dir, pass: () => true });
+  assert.equal(flaky.culprit, null);
+  rmSync(dir, { recursive: true });
 });

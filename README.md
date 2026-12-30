@@ -31,6 +31,25 @@ await trace('my-agent', async () => {
 streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
 a plain promise, so `.withResponse()` is only available outside one.
 
+## Blame: which step broke it?
+
+Give it a good run, a bad run and a check. It swaps one step at a time from the good run into the bad
+one, reruns, and tells you the first swap that fixes the answer.
+
+```js
+import { blame } from 'tracewright';
+
+const { culprit } = await blame(agent, { good: 'r-aaa', bad: 'r-bbb', pass: (answer) => answer.includes('$20') });
+```
+
+```bash
+node examples/blame.js   # runs without API keys
+```
+
+Steps after the swapped one run live if their input changed, so only use it where rerunning your tools
+is safe (no emails, payments or deletes). Set `tries` above 1 for flaky models. It tests one step at a
+time, so two steps that are only wrong together are not found.
+
 ## Your plans and costs
 
 Claude models are priced automatically from Anthropic's list prices. For others, add a price once:
@@ -39,7 +58,9 @@ Claude models are priced automatically from Anthropic's list prices. For others,
 node src/cli.js plan price my-model 3 15     # USD per 1M input / output tokens
 ```
 
-Tell tracewright how you pay and costs follow:
+With `wrap(client)`, how each call is billed is read from the client's credential (API key or Claude
+plan token; only the prefix is checked, the key is never stored). Set it by hand only for calls made
+without `wrap`, or to add a budget:
 
 ```bash
 node src/cli.js plan set anthropic api --budget 20          # shows when you are over
@@ -110,7 +131,8 @@ await trace('my-agent', agent, { replay: 'r-abc123', override: { 2: { hits: [] }
 ```
 
 Step 2 returns your value without running. Later steps are served from the recording only while their
-input is unchanged, so just the ones affected by your edit run live.
+input is unchanged, so just the ones affected by your edit run live. Parent steps, and raw `span()`
+calls with no recorded input, always run live here.
 
 ## Storage
 
