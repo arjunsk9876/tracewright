@@ -14,7 +14,10 @@ const USAGE = `tracewright: local debugger for LLM agent runs
 
   tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
   tracewright record <check.js> [input...]               run your agent once per input
-  tracewright prune <check.js> [--run <id>]...           which steps does it not need?
+  tracewright prune <check.js> [options]                 what can your agent do without?
+      --models <a,b>    also try these cheaper models    --run <id>        only this run (repeatable)
+      --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
+      --no-trim         skip trimming big results        --json            print the full report
   tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
   tracewright ls [--all] [--dir <path>]                  list recorded runs
   tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
@@ -34,8 +37,10 @@ function parse(argv) {
     const a = argv[i];
     if (a === '--open') flags.open = true;
     else if (a === '--all') flags.all = true;
+    else if (a === '--json') flags.json = true;
+    else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
-    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -43,7 +48,7 @@ function parse(argv) {
 }
 
 const ms = (n) => (n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(2)}s`);
-const usd = (c) => (c == null ? '-' : `$${c < 0.01 ? c.toFixed(4) : c.toFixed(2)}`);
+const usd = (c) => (c == null ? '-' : c > 0 && c < 0.0001 ? '<$0.0001' : `$${c < 0.01 ? c.toFixed(4) : c.toFixed(2)}`);
 
 // Trace text is untrusted: keep control characters (ANSI escapes) out of the terminal.
 const clean = (v) => String(v).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ');
@@ -181,16 +186,42 @@ async function runPrune(dir, [file], flags) {
   }
   if (!runs.length) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
 
-  console.log(`testing ${check.name} on ${runs.length} input${runs.length > 1 ? 's' : ''}\n`);
+  const say = flags.json ? () => {} : console.log;
+  say(`testing ${check.name} on ${runs.length} input${runs.length > 1 ? 's' : ''}\n`);
   const report = await prune(check.agent, {
-    runs, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1,
-    onStep: (s) => console.log(`  ${s.verdict.padEnd(10)}  ${s.kind} ${clean(s.name)}`),
+    runs, dir, pass: check.pass, freeze: check.freeze, trim: !flags.noTrim,
+    tries: Number(flags.tries) || 1,
+    models: flags.models?.split(',') ?? check.models,
+    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
+    onStep: (s) => say(`  ${s.verdict.padEnd(10)}  ${describeStep(s)}`),
   });
+  if (flags.json) return console.log(JSON.stringify(report, null, 2));
   if (report.reason) return console.log(report.reason);
-  const { removable, saved, reruns } = report;
-  if (!removable.length) return console.log(`\nnothing to drop (${reruns} reruns)`);
-  const parts = [ms(saved.ms), saved.tokens > 0 && `${Math.round(saved.tokens)} tok`, saved.cost > 0 && usd(saved.cost)].filter(Boolean);
-  console.log(`\ndrop ${removable.length} step${removable.length > 1 ? 's' : ''}: save ${parts.join(', ')} per run  (${reruns} reruns)`);
+  const { before, removable, trimmed, cheaper, saved, reruns, spent, unpriced } = report;
+  const amount = ({ tokens, cost }) => [
+    tokens >= 1 && `${Math.round(tokens)} tok`,
+    cost > 0 && `${usd(cost)} (${Math.round((cost / before.cost) * 100)}%)`,
+  ];
+  const line = (what, items, parts) => {
+    if (items.length) console.log(`  ${what.padEnd(28)}  ${parts.filter(Boolean).join(', ') || 'no measurable saving'}`);
+  };
+  console.log(`\nsaves per run${before.cost ? `, of ${usd(before.cost)}` : ''}:`);
+  line(`drop ${removable.length} unneeded`, removable, [saved.ms > 0 && ms(saved.ms), ...amount(saved.drop ?? {})]);
+  line(`trim ${trimmed.length} big result${trimmed.length > 1 ? 's' : ''}, up to`, trimmed, amount(saved.trim ?? {}));
+  line(`cheaper model for ${cheaper.length}`, cheaper, amount(saved.models ?? {}));
+  if (!removable.length && !trimmed.length && !cheaper.length) console.log('  nothing to cut');
+  console.log('');
+  console.log(`${reruns} reruns, ${usd(spent)} of model calls${unpriced ? `, plus ${unpriced} calls with no known price` : ''}`);
+  if (report.stopped) console.log(report.stopped);
+}
+
+function describeStep(s) {
+  const name = clean(`${s.kind} ${s.name}${s.key.endsWith('#1') ? '' : ` ${s.key.slice(s.key.lastIndexOf('#'))}`}`);
+  if (s.verdict === 'too big') return `${name}: ${Math.max(1, Math.round(s.used * 100))}% of its result was enough`;
+  if (s.verdict === 'cheaper ok') return `${name}: ${s.to} instead of ${s.from}`;
+  if (s.verdict === 'needs more') return `${name}: ${s.to} is not enough`;
+  if (s.verdict === 'error') return `${name}: ${s.to} failed: ${clean(s.error ?? 'unknown error').slice(0, 100)}`;
+  return name;
 }
 
 async function runBlame(dir, [file, good, bad], flags) {

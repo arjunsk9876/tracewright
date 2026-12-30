@@ -425,6 +425,71 @@ test('prune drops a whole parent step at once and measures tokens saved downstre
   const runs = await recordAll(dir, agent, [1]);
   const report = await prune(agent, { runs, dir, pass: (out) => out === 'yes' });
   assert.deepEqual(report.removable.map((s) => s.name), ['research']);
-  assert.equal(report.saved.tokens, 100);
+  assert.equal(report.saved.drop.tokens, 100);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune trims a needed result down to the part the answer uses', async () => {
+  const dir = tmp();
+  const rows = Array.from({ length: 32 }, (_, i) => ({ id: i, note: 'some text here' }));
+  const query = tool('query', async () => ({ rows, total: 32 }));
+  const agent = async () => ((await query()).rows.some((r) => r.id === 21) ? 'found' : 'missing');
+  const runs = await recordAll(dir, agent, [1]);
+  const report = await prune(agent, { runs, dir, pass: (out) => out === 'found' });
+  assert.deepEqual(report.needed.map((s) => s.name), ['query']);
+  assert.equal(report.trimmed.length, 1);
+  assert.ok(report.trimmed[0].used < 0.1, `used ${report.trimmed[0].used}`);
+  assert.equal((await prune(agent, { runs, dir, pass: (out) => out === 'found', trim: false })).trimmed.length, 0);
+  rmSync(dir, { recursive: true });
+});
+
+test('prune moves calls to a cheaper model only where the answer still passes', async () => {
+  const dir = tmp();
+  const seen = [];
+  const client = wrap({ messages: { create: async ({ model, ask }) => {
+    seen.push(`${ask} ${model}`);
+    if (model === 'broken') throw new Error('unknown model');
+    const text = ask === 'hard' && model.includes('haiku') ? 'bad' : 'good';
+    return { text, usage: { input_tokens: 1000, output_tokens: 10 } };
+  } } });
+  const call = async (ask) => (await client.messages.create({ model: 'claude-sonnet-5-6', ask })).text;
+  const agent = async () => `${await call('easy')} ${await call('hard')}`;
+  const runs = await recordAll(dir, agent, [1]);
+  const events = [];
+  const report = await prune(agent, {
+    runs, dir, pass: (out) => out === 'good good', onStep: (s) => events.push(s.verdict),
+    models: ['claude-opus-5-6', 'broken', 'claude-haiku-5-5'],
+  });
+  assert.deepEqual(report.cheaper.map((s) => [s.key, s.to]), [['llm messages.create #1', 'claude-haiku-5-5']]);
+  assert.ok(events.includes('error'), 'an API error is not reported as a quality problem');
+  assert.ok(!seen.some((s) => s.includes('opus')), 'pricier models are never called');
+  assert.ok(report.saved.models.cost > 0);
+  rmSync(dir, { recursive: true });
+});
+
+test('reruns reuse identical calls, except between tries, and stop at the limits', async () => {
+  const dir = tmp();
+  let asked = 0;
+  const a = tool('a', async () => 'A');
+  const b = tool('b', async () => 'B');
+  const ask = llm('ask', async (x) => { asked++; return { text: x ? 'yes' : 'no', usage: { input_tokens: 1000, output_tokens: 0 } }; }, { model: 'claude-sonnet-5-6' });
+  // Emptying a or b leads to the same question, asked once.
+  const agent = async () => (await ask(((await a()) && (await b())) ? 1 : 0)).text;
+  const runs = await recordAll(dir, agent, [1]);
+  const pass = (out) => out === 'yes';
+  asked = 0;
+  await prune(agent, { runs, dir, pass });
+  assert.equal(asked, 1);
+  const capped = await prune(agent, { runs, dir, pass, maxCost: 0.001 });
+  assert.match(capped.stopped, /spending limit/);
+  assert.match((await prune(agent, { runs, dir, pass, maxReruns: 2 })).stopped, /2 reruns/);
+
+  let flips = 0;
+  const vary = llm('vary', async () => { flips++; return 'v'; });
+  const agent2 = async () => { await vary(await a()); return 'ok'; };
+  const [run] = await recordAll(dir, agent2, [1]);
+  flips = 0;
+  await prune(agent2, { run, dir, pass: () => true, tries: 3 });
+  assert.equal(flips, 3, 'every try samples the model again');
   rmSync(dir, { recursive: true });
 });

@@ -31,50 +31,69 @@ await trace('my-agent', async () => {
 streaming included (`stream: true`). The `.stream()` helpers are not traced. Inside a trace the call returns
 a plain promise, so `.withResponse()` is only available outside one.
 
-## Prune: which steps does your agent not need?
+## Prune: what can your agent do without?
+
+Prune finds waste by rerunning your agent, not by guessing from logs. It answers three questions:
+
+- **not needed**: which steps can go?
+- **too big**: which results hold far more than the answer uses?
+- **cheaper ok**: which model calls still pass on a cheaper model?
 
 Write a check file: your agent, and what a good answer looks like.
 
 ```js
 // check.js
-export const inputs = ['pro', 'team'];
+export const inputs = ['How much is Pro?', 'What does Team cost?'];
 export const agent = async (input) => { /* your traced agent */ };
 export const pass = (answer, input) => answer.includes('$20');
-export const freeze = ['send_email']; // optional: never execute these while testing
+export const models = ['claude-haiku-5-5'];  // optional: cheaper models to try
+export const freeze = ['send_email'];        // optional: never execute these while testing
 ```
 
 ```bash
 node src/cli.js record examples/agent.js   # run it once per input
-node src/cli.js prune examples/agent.js    # no API keys needed for this example
+node src/cli.js prune examples/agent.js    # this example uses fakes: no API keys, no real spend
 ```
 
 ```
-testing agent on 2 inputs
-
+  needed      llm messages.create
   needed      tool search_docs
   not needed  tool search_news
   not needed  tool fetch_reviews
-  needed      llm answer
+  needed      llm messages.create #2
+  too big     tool search_docs: 1% of its result was enough
+  cheaper ok  llm messages.create: claude-haiku-5-5 instead of claude-sonnet-5-6
+  needs more  llm messages.create #2: claude-haiku-5-5 is not enough
 
-drop 2 steps: save 215ms, 390 tok, $0.0008 per run  (8 reruns)
+saves per run, of $0.0025:
+  drop 2 unneeded               214ms, 465 tok, $0.0009 (38%)
+  trim 1 big result, up to      708 tok, $0.0014 (57%)
+  cheaper model for 1           <$0.0001 (1%)
 ```
 
-How it works: each step's result is emptied and the agent is rerun. If the answer still passes on every
-input, the step is not needed and stays emptied, so the listed steps are safe to drop *together*.
-Unchanged steps come from the recording. Tokens and cost are measured from the rerun, including the
-smaller prompts later calls get; time is the sum of the dropped steps.
+**How it works.** A step's result is emptied (or shrunk by halves, or the call is moved to another model)
+and the agent is rerun. A change is kept only if the answer still passes on every input, and it stays in
+place while the next one is tested, so the whole report holds *together*. Savings are measured from the
+reruns, including the smaller prompts that later calls get.
 
-`untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
+**What it spends.** Unchanged steps come from the recording and identical calls are made once, but calls
+with new input are real. Prune stops after $1 of priced model calls (`--max-cost`) or 200 reruns, and may
+go over by one rerun. Calls to models without a known price are counted but not capped: set one with
+`plan price`.
 
-Before you trust it:
+**Before you trust it**
 
-- **Reruns execute your tools.** A step whose input changed runs live. Put anything that sends, pays,
-  writes or deletes in `freeze`, and wrap it with `tool()`: code that is not traced cannot be frozen.
+- **Reruns execute your tools.** Put anything that sends, pays, writes or deletes in `freeze`, and wrap
+  it with `tool()`: code that is not traced cannot be frozen.
 - **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
-- **Models vary.** Use `--tries 3` to require several passes in a row. Live model calls cost money.
+- **Trim savings are a ceiling.** They show how much of a result went unused, not which part to cut next time.
+- **Models vary.** Use `--tries 3` to require several passes in a row.
+- Cheaper models are only tried on calls made through `wrap(client)`.
+- `untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
 
-The same is available in code: `prune(agent, { runs, pass, freeze, tries })`. The agent is called with the
-`meta.input` you recorded: `trace(name, () => agent(input), { meta: { input } })`.
+Options: `--models a,b`, `--tries n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
+`prune(agent, { runs, pass, freeze, models, tries, maxCost })`. The agent is called with the `meta.input`
+you recorded: `trace(name, () => agent(input), { meta: { input } })`.
 
 ## Blame: which step broke it?
 

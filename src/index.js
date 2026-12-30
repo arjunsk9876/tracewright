@@ -125,6 +125,7 @@ export async function span(kind, name, fn, opts = {}) {
   const ctx = als.getStore();
   if (!ctx) return fn(NOOP_HANDLE);
   const { run } = ctx;
+  run.parents.add(ctx.parent);
   const seq = run.seq++;
   const rec = { t: 'span', id: `s${seq}`, seq, parent: ctx.parent, kind, name, start: Date.now() };
   let inputHash;
@@ -144,9 +145,10 @@ export async function span(kind, name, fn, opts = {}) {
   if (run.swap[seq]?.kind === kind && run.swap[seq].name === name) {
     const from = run.swap[seq];
     if (prior) run.seq += descendants(run.replay.spans, prior).length;
-    const { output, stream, chunks, final, usage } = from;
+    const { output, stream, chunks, final } = from;
+    const usage = from.usage ?? from.cachedUsage;
     appendEvent(run.dir, run.id, {
-      ...rec, output, status: 'ok', end: rec.start, endSeq: run.seq, overridden: true,
+      ...rec, ...(from.model ? { model: from.model } : {}), output, status: 'ok', end: rec.start, endSeq: run.seq, overridden: true,
       ...(stream ? { stream, chunks, final } : {}), ...(usage ? { cachedUsage: usage } : {}),
     });
     return stream ? replayStream(from) : structuredClone(output);
@@ -158,7 +160,10 @@ export async function span(kind, name, fn, opts = {}) {
     run.frozen.set(name, nth + 1);
     const recorded = run.replay?.spans.filter((s) => s.kind === kind && s.name === name)[nth];
     const output = recorded?.output ?? null;
-    appendEvent(run.dir, run.id, { ...rec, output, status: 'ok', end: rec.start, endSeq: run.seq, replayed: true });
+    const usage = recorded?.usage ?? recorded?.cachedUsage;
+    appendEvent(run.dir, run.id, {
+      ...rec, output, status: 'ok', end: rec.start, endSeq: run.seq, replayed: true, ...(usage ? { cachedUsage: usage } : {}),
+    });
     return recorded?.stream ? replayStream(recorded) : structuredClone(output);
   }
 
@@ -171,14 +176,40 @@ export async function span(kind, name, fn, opts = {}) {
     return structuredClone(value);
   }
 
+  // Remodel: make this one call with another model (used by prune).
+  const other = run.models[seq];
+  if (other?.kind === kind && other.name === name && opts.withModel) {
+    fn = opts.withModel(other.model);
+    rec.model = other.model;
+    rec.remodeled = true;
+  }
+
   // Replay: serve spans that finished before `from` from the earlier run.
   // When a result has been changed, a cached parent would hide the change from everything inside it,
   // and a span with no recorded input cannot be checked for staleness. Run both live.
   const unsafe = run.whatIf && prior && (!prior.inputHash || run.replay.spans.some((s) => s.parent === prior.id));
-  if (prior && !unsafe && prior.endSeq <= run.replay.from) {
+  if (prior && !unsafe && !rec.remodeled && prior.endSeq <= run.replay.from) {
     if (!replayable(prior, kind, name)) rec.replayMiss = 'no complete recording';
     else if (run.replay.matchInput && !sameInput(prior, inputHash, rec.input)) rec.replayMiss = 'input changed';
     else return serveRecorded(run, prior, rec);
+  }
+
+  // Memo: an earlier rerun already made this exact call, so do not pay for it again.
+  let memoKey = null;
+  if (run.memo && inputHash && !rec.remodeled) {
+    const call = `${kind}|${name}|${inputHash}`;
+    const nth = run.memoSeen.get(call) ?? 0;
+    run.memoSeen.set(call, nth + 1);
+    memoKey = `${call}|${nth}`;
+    const hit = run.memo.get(memoKey);
+    if (hit) {
+      const { usage, cost, ...rest } = hit;
+      appendEvent(run.dir, run.id, {
+        ...rest, id: rec.id, seq, parent: rec.parent, start: rec.start, end: rec.start, endSeq: run.seq, replayed: true,
+        ...(usage ? { cachedUsage: usage } : {}),
+      });
+      return hit.stream ? replayStream(hit) : structuredClone(hit.output);
+    }
   }
 
   // Written up front so the viewer can show the step while it is still running.
@@ -198,6 +229,8 @@ export async function span(kind, name, fn, opts = {}) {
     rec.endSeq = run.seq;
     if (kind === 'llm') rec.cost = costOf({ ...run.prices, ...config.prices }, rec.model, rec.usage);
     if (Object.keys(attrs).length) rec.attrs = attrs;
+    // Only leaf steps: a parent stands for everything that ran inside it.
+    if (memoKey && !run.parents.has(rec.id) && replayable(rec, kind, name)) run.memo.set(memoKey, { ...rec });
     // The input is already on disk in span_start.
     const { input, ...done } = rec;
     appendEvent(run.dir, run.id, done);
@@ -274,7 +307,24 @@ export async function trace(name, fn, opts = {}) {
       matchInput: opts.match !== 'position',
     };
   }
-  const run = { id, dir, seq: 0, replay, override: opts.override || {}, swap: opts.swap || {}, freeze: new Set(opts.freeze), frozen: new Map(), whatIf: Boolean(opts.override || opts.swap), open: new Set(), prices: readSettings().prices };
+  const run = {
+    id,
+    dir,
+    seq: 0,
+    replay,
+    override: opts.override || {},
+    whatIf: Boolean(opts.override || opts.swap),
+    open: new Set(),
+    parents: new Set(),
+    prices: readSettings().prices,
+    // Used by blame and prune.
+    swap: opts.swap || {},
+    models: opts.models || {},
+    freeze: new Set(opts.freeze),
+    frozen: new Map(),
+    memo: opts.memo || null,
+    memoSeen: new Map(),
+  };
   appendEvent(dir, id, {
     t: 'run',
     id,
@@ -299,7 +349,7 @@ export async function trace(name, fn, opts = {}) {
 }
 
 // Client methods that make a model call.
-const MODEL_CALLS = new Set(['messages.create', 'beta.messages.create', 'chat.completions.create', 'responses.create']);
+export const MODEL_CALLS = new Set(['messages.create', 'beta.messages.create', 'chat.completions.create', 'responses.create']);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
 /**
@@ -318,7 +368,12 @@ export function wrap(client, path = '', billing = billingOf(client)) {
           // Untraced, keep the SDK's own return type (it has extras like withResponse()).
           if (!als.getStore()) return value.apply(target, args);
           // Only the request body is recorded: per-request options can carry credentials.
-          return span('llm', full, () => value.apply(target, args), { input: [args[0]], model: args[0]?.model, billing });
+          return span('llm', full, () => value.apply(target, args), {
+            input: [args[0]],
+            model: args[0]?.model,
+            billing,
+            withModel: (model) => () => value.apply(target, [{ ...args[0], model }, ...args.slice(1)]),
+          });
         };
       }
       if (value && typeof value === 'object' && NAMESPACES.has(full)) return wrap(value, full, billing);
