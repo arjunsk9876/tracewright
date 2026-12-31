@@ -6,10 +6,10 @@ import { priceList } from './index.js';
 /** Anything smaller than this (as JSON) is left as it is. */
 const MIN_CHARS = 200;
 /**
- * How many lines or items to keep, tried from the smallest up. Fewer than 10 can pass on your inputs, but
+ * How many lines or items to keep, tried from the smallest up. Fewer than 30 can pass on your inputs, but
  * on a long page it hardly saves more, and it loses the line that another question needs far more often.
  */
-const LEVELS = [10, 30, 100];
+const LEVELS = [30, 100];
 
 const sizeOf = (v) => JSON.stringify(v)?.length ?? 0;
 

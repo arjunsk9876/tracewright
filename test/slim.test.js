@@ -53,8 +53,10 @@ test('useSlim shortens tool results outside traces, and the trace keeps the full
   }
 });
 
+const long = [...filler(80), 'The Pro plan is $20.\n', ...filler(80)].join('');
+
 /** An agent that searches, then hands the result to a fake model that counts tokens. */
-async function slimming({ reply, find = () => page, freeze, runs = 1, ...opts }) {
+async function slimming({ reply, find = () => long, freeze, runs = 1, ...opts }) {
   const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
   let ran = 0;
   const search = tool('search', async (q) => (ran++, find(q)));
@@ -74,23 +76,23 @@ async function slimming({ reply, find = () => page, freeze, runs = 1, ...opts })
 }
 
 test('slim finds the smallest size that passes, without running the tool again', async () => {
-  const { report, ran, runs } = await slimming({ reply: (t) => (t.split('\n').length > 15 ? 'right' : 'wrong') });
+  const { report, ran, runs } = await slimming({ reply: (t) => (t.split('\n').length > 50 ? 'right' : 'wrong') });
   assert.equal(report.ok, true);
-  assert.deepEqual(report.rules, { tools: { search: { keep: 30 } } });
+  assert.deepEqual(report.rules, { tools: { search: { keep: 100 } } });
   assert.deepEqual([report.before.passed, report.after.passed, ran], [3, 3, 1]);
   assert.ok(report.after.tokens < report.before.tokens);
   assert.equal(runs.filter((r) => r.experiment === 'slim').length, report.reruns);
 });
 
 test('slim changes nothing when every shorter result breaks the answer', async () => {
-  const { report } = await slimming({ reply: (t) => (t === page ? 'right' : 'wrong') });
+  const { report } = await slimming({ reply: (t) => (t === long ? 'right' : 'wrong') });
   assert.equal(report.ok, false);
   assert.match(report.reason, /no tool result/);
 });
 
 test('slim refuses rules that only passed by luck', async () => {
   let short = 0;
-  const { report } = await slimming({ reply: (t) => (t === page || short++ === 0 ? 'right' : 'wrong') });
+  const { report } = await slimming({ reply: (t) => (t === long || short++ === 0 ? 'right' : 'wrong') });
   assert.deepEqual([report.ok, report.before.passed, report.after.passed], [false, 3, 0]);
 });
 
@@ -109,7 +111,7 @@ test('the slim command saves rules only when they hold up', () => {
     run('record', file);
     const { stdout, stderr } = run('slim', file, '--times', '1');
     assert.match(stdout, /2 of 2 passed[^]*2 of 2 passed[^]*fewer tokens[^]*useSlim/, stderr);
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'a.slim.json'), 'utf8')), { tools: { search_docs: { keep: 10 } } });
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'a.slim.json'), 'utf8')), { tools: { search_docs: { keep: 30 } } });
   } finally {
     rmSync(dir, { recursive: true });
   }

@@ -107,11 +107,11 @@ node src/cli.js slim examples/agent.js
 ```
 
 ```
-  shorter      tool search_docs: the best 10 lines or items are enough
+  shorter      tool search_docs: the best 30 lines or items are enough
 
 before  10 of 10 passed  1203 tok per run  $0.0025
-after   10 of 10 passed  596 tok per run  $0.0012
-51% fewer tokens
+after   10 of 10 passed  829 tok per run  $0.0017
+31% fewer tokens
 ```
 
 It saves the result to a small file. Load it where your app starts, and every `tool()` follows it:
@@ -215,7 +215,8 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 Early: version 0.1, not on npm yet.
 
 - `prune`, `slim`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
-- `slim` saves most on long results. On the small Qwen3 examples it saved 9% on one agent and nothing on the other.
+- `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3439 to 595 tokens per
+  run, and 26 of 30 answers were right instead of 27. Pages under 30 lines are left as they are.
 - The Anthropic SDK (1.25.0) has been tested against a stand-in for the API, not yet with real Claude replies.
 - The OpenAI SDK should work but has not been tested.
 
