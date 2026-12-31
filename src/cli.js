@@ -13,6 +13,7 @@ import { compareRates, lastResult, saveResult } from './history.js';
 import { slim } from './slim.js';
 import { check, readBaseline, writeBaseline } from './check.js';
 import { createServer } from './server.js';
+import { average } from './waste.js';
 
 const USAGE = `tracewright: local debugger for LLM agent runs
 
@@ -222,6 +223,19 @@ function printCulprit(c, indent = '') {
   console.log(`${indent}  bad:  ${said(c.bad)}\n${indent}  good: ${said(c.good)}`);
 }
 
+/** What these runs used, and whether some of it was wasted. */
+function printUse({ tokens, repeats, before, moreTokens }, total, indent) {
+  if (tokens) {
+    const now = Math.round(average(tokens));
+    const was = before?.tokens ? `, was ${before.tokens}` : '';
+    console.log(`${indent}${now} tok per run${was}${moreTokens ? `: ${Math.round((now / before.tokens - 1) * 100)}% MORE` : ''}`);
+  }
+  if (repeats) {
+    console.log(`${indent}${repeats.runs} of ${total} runs repeated a tool call and got the same result: ${clean(repeats.tools.join(', '))}`);
+    console.log(`${indent}  see one:  tracewright show ${repeats.example}`);
+  }
+}
+
 const CHANGES = {
   better: 'better',
   worse: 'worse',
@@ -248,10 +262,12 @@ async function runFlaky(dir, [file], flags) {
   }
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
   console.log('');
-  for (const { input, passed, failed, before, blame: found } of report.inputs) {
+  for (const result of report.inputs) {
+    const { input, passed, failed, before, blame: found } = result;
     const total = passed.length + failed.length;
     console.log(`${passed.length} of ${total} passed  ${input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input))}`);
     if (before) console.log(`  last time ${before.passed} of ${before.total}: ${CHANGES[before.change]}`);
+    printUse({ tokens: result.tokens, repeats: result.repeats }, total, '  ');
     if (found?.culprit) printCulprit(found.culprit, '  ');
     else if (found) console.log(`  no culprit: ${found.reason}`);
     if (failed.length) console.log(`  see one:  tracewright show ${failed[0]}`);
@@ -329,12 +345,14 @@ async function runCheck(dir, [file], flags) {
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
 
   console.log('');
-  for (const { input, passed, total, before, change, failed } of report.inputs) {
+  for (const result of report.inputs) {
+    const { input, passed, total, before, change, failed } = result;
     const was = before ? `, was ${before.passed} of ${before.total}` : '';
     const label = input === undefined ? '' : `  ${clean(typeof input === 'string' ? input : JSON.stringify(input))}`;
     console.log(`${change === 'worse' ? 'WORSE' : change === 'new' ? 'new  ' : 'ok   '}  ${passed} of ${total} passed${was}${label}`);
     if (change === 'unclear' && passed / total < before.passed / before.total) console.log('       lower, but could be luck');
     if (change === 'new' && !passed) console.log('       never passes, so check cannot notice it getting worse');
+    printUse(result, total, '       ');
     if (failed.length) console.log(`       see one:  tracewright show ${failed[0]}`);
   }
   const { overall } = report;
@@ -345,7 +363,7 @@ async function runCheck(dir, [file], flags) {
   if (report.stopped) console.log(`${report.stopped}, so not every input was checked`);
   if (save) console.log(`saved to ${shown}: commit it, later checks compare with it`);
   else if (report.worse) console.log(`the agent got worse. If you meant that, accept it with --save`);
-  else if (!report.stopped) console.log(`not worse${overall?.change === 'better' ? ', in fact better: --save makes this the new baseline' : ''}`);
+  else if (!report.stopped) console.log(`not worse${overall?.change === 'better' ? ', in fact better: --save makes this the new baseline' : ''}${report.inputs.some((r) => r.moreTokens) ? ', but it uses more tokens' : ''}`);
 }
 
 /** The part of a big result that was enough, for each input. */

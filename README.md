@@ -151,7 +151,13 @@ FIXED=1 node src/cli.js flaky examples/flaky.js --times 6
   last time 1 of 6: better
 ```
 
-If the difference is small enough to be luck, it says so.
+If the difference is small enough to be luck, it says so. It also tells you when runs repeat a tool call for nothing,
+even if every answer is right:
+
+```
+  985 tok per run
+  31 of 40 runs repeated a tool call and got the same result: search_docs, fetch_reviews
+```
 
 ## Did my change break it?
 
@@ -169,7 +175,8 @@ WORSE  1 of 5 passed, was 5 of 5  How much is it for one person?
 
 It exits with 1 when the agent got worse, so it can stop a bad change on GitHub too
 ([how](docs/reference.md#check)). One unlucky run doesn't fail it: an input that drops is run again first.
-Tools run for real here, except the ones in `freeze`.
+Tools run for real here, except the ones in `freeze`. It also
+shows when your agent starts using more tokens, without failing for that.
 
 ## One good run, one bad run
 

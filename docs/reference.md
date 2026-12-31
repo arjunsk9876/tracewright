@@ -82,6 +82,10 @@ With few runs, a small difference is often luck. It says `better` or `worse` onl
 come up by chance less than 5% of the time; otherwise it says so, and a higher `--times` can settle it.
 Tools still answer from the recording unless their input changed, so after changing a tool itself, `record` again.
 
+**Wasted work.** Each input shows its tokens per run, and how many runs made the same tool call twice and got the same
+result. A call with other input, or with a new result, does not count. Telling the model which tool it just used can
+stop this: see `examples/picks-tools.js`.
+
 In code: `flaky(agent, { runs, pass, times, freeze, maxCost })`.
 
 ## Check
@@ -106,6 +110,11 @@ alone, with the 5% rule from `flaky`. Only a drop too big to be luck fails strai
 inputs are compared as well, so small drops everywhere still count. With 5 runs per input it catches big drops,
 not a slip from 100% to 90%: use a higher `--times` for that.
 
+**Tokens.** The baseline also keeps the average tokens per run. An input is marked `MORE` when it uses at least 20%
+more and at least three quarters of its runs are above the old average. That does not change the exit code, since
+better answers can be worth it. Baselines saved before this have no tokens: run `--save` once to add them. Repeated
+tool calls are reported as in `flaky`.
+
 On GitHub, with the key stored as a repository secret:
 
 ```yaml
@@ -125,7 +134,7 @@ jobs:
 ```
 
 In code: `check(agent, { inputs, pass, baseline, times, freeze, maxCost })`, where `baseline` is a list of
-`{ input, passed, total }`.
+`{ input, passed, total, tokens }` (`tokens` is optional).
 
 ## Blame
 

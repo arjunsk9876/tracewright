@@ -3,10 +3,11 @@ import { trace } from './index.js';
 import { apiError, createMeter, LIMITS, LimitReached, ModelFailed } from './blame.js';
 import { compareRates } from './history.js';
 import { defaultDir, loadRun } from './store.js';
+import { average, useOf, usesMore } from './waste.js';
 
 const keyOf = (input) => JSON.stringify(input ?? null);
 
-/** Pass rates saved earlier, as [{ input, passed, total }], or null if there is no such file. */
+/** Results saved earlier, as [{ input, passed, total, tokens? }], or null if there is no such file. */
 export function readBaseline(file) {
   if (!existsSync(file)) return null;
   let rates;
@@ -15,13 +16,15 @@ export function readBaseline(file) {
   } catch {
     // Reported below: carrying on without a baseline would let a worse agent through.
   }
-  const valid = (r) => Number.isInteger(r?.passed) && Number.isInteger(r.total) && r.passed >= 0 && r.total > 0 && r.passed <= r.total;
+  const valid = (r) => Number.isInteger(r?.passed) && Number.isInteger(r.total) && r.passed >= 0 && r.total > 0 && r.passed <= r.total && (r.tokens === undefined || r.tokens > 0);
   if (!Array.isArray(rates) || !rates.every(valid)) throw new Error(`${file} is damaged: restore it, or delete it and run check again`);
   return rates;
 }
 
 export function writeBaseline(file, rates) {
-  const inputs = rates.map(({ input, passed, total }) => ({ input, passed, total }));
+  const inputs = rates.map(({ input, passed, total, tokens }) => ({
+    input, passed, total, ...(tokens ? { tokens: Array.isArray(tokens) ? Math.round(average(tokens)) : tokens } : {}),
+  }));
   writeFileSync(file, `${JSON.stringify({ inputs }, null, 2)}\n`);
 }
 
@@ -31,6 +34,8 @@ export function writeBaseline(file, rates) {
  *
  * A few runs can go badly by luck, so an input that drops is run again, twice as many times, and judged on
  * those runs alone. Only a drop too big to be luck fails without that.
+ *
+ * Using more tokens than before is reported as `moreTokens`, but is not `worse`: it can be worth it.
  */
 export async function check(agent, {
   inputs = [undefined], pass, baseline, times = 5, name = 'check', dir = defaultDir(), freeze = [], recordings = new Map(),
@@ -42,6 +47,7 @@ export async function check(agent, {
   const sample = async (input, n) => {
     const recording = freeze.length ? recordings.get(keyOf(input)) : undefined;
     const out = { passed: 0, total: 0, failed: [] };
+    const runs = [];
     while (out.total < n) {
       meter.check();
       meter.reruns++;
@@ -56,6 +62,7 @@ export async function check(agent, {
         // A crash is a failed run.
       }
       const { spans } = loadRun(dir, id);
+      runs.push({ id, spans });
       meter.add(spans);
       const error = ok ? undefined : apiError(spans);
       if (error) throw new ModelFailed(`a model call failed: ${error}`);
@@ -64,7 +71,7 @@ export async function check(agent, {
       else out.failed.push(id);
       onRun?.(ok, id, input);
     }
-    return out;
+    return { ...out, ...useOf(runs) };
   };
 
   const results = [];
@@ -79,7 +86,11 @@ export async function check(agent, {
         now = await sample(input, times * 2);
         change = compareRates(before, now);
       }
-      results.push({ input, ...now, change, ...(before ? { before: { passed: before.passed, total: before.total } } : {}) });
+      results.push({
+        input, ...now, change,
+        ...(before ? { before: { passed: before.passed, total: before.total, ...(before.tokens ? { tokens: before.tokens } : {}) } } : {}),
+        ...(before?.tokens && now.tokens && usesMore(before.tokens, now.tokens) ? { moreTokens: true } : {}),
+      });
     }
   } catch (err) {
     if (!(err instanceof LimitReached)) throw err;

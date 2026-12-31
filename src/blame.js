@@ -9,6 +9,7 @@ import { trace, replayable, priceList, MODEL_CALLS } from './index.js';
 import { loadRun, defaultDir } from './store.js';
 import { diffRuns } from './diff.js';
 import { totalTokens, costOf } from './usage.js';
+import { isRepeat, useOf } from './waste.js';
 
 function mustLoad(dir, id) {
   const run = loadRun(dir, id);
@@ -196,6 +197,7 @@ export async function flaky(agent, {
           onRun?.(ok, r, result);
         },
       });
+      Object.assign(result, useOf([...seen.passed, ...seen.failed].map((r) => mustLoad(dir, r))));
       if (seen.passed.length && seen.failed.length) {
         result.blame = await blame(agent, { good: seen.passed[0], bad: seen.failed[0], pass, dir, tries, freeze, meter });
       }
@@ -272,11 +274,6 @@ async function tryCut(c, next) {
   if (!result.ok || workOf(result.spans) <= c.steps) return result;
   return { ...result, ok: false, extraSteps: true };
 }
-
-/** Did this run already make the same tool call and get the same result? */
-const isRepeat = (run, s) => s.kind === 'tool' && Boolean(s.inputHash) && run.spans.some((x) =>
-  x.seq < s.seq && x.kind === 'tool' && x.name === s.name && x.inputHash === s.inputHash
-  && JSON.stringify(x.output) === JSON.stringify(s.output));
 
 function byKey(run) {
   const seen = new Map();
@@ -439,7 +436,7 @@ export async function prune(agent, {
       const error = last.ok ? undefined : apiError(last.spans);
       const verdict = last.ok ? 'not needed' : error ? 'error' : last.unreached ? 'untested' : 'needed';
       // Emptying a repeated call often fails, since the model just asks again. The repeat is still waste.
-      if (!last.ok && uses.every(({ c, s }) => isRepeat(c.base, s))) step.repeated = true;
+      if (!last.ok && uses.every(({ c, s }) => isRepeat(c.base.spans, s))) step.repeated = true;
       onStep?.({ ...step, verdict, error });
       if (!last.ok) {
         if (verdict === 'needed') needed.push(step);
