@@ -5,9 +5,11 @@ import { createCollector, wrapStream, replayStream, pendingStream, isStream } fr
 import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
+import { readRules, shorten } from './slim.js';
 
 export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
+export { slim } from './slim.js';
 
 const als = new AsyncLocalStorage();
 
@@ -20,12 +22,21 @@ const config = {
   prices: {},
   /** Fields larger than this (serialized chars) are stored as a truncated preview. */
   maxField: 100_000,
+  slim: null,
 };
 
 export function configure(options = {}) {
   if (options.dir !== undefined) config.dir = options.dir;
   if (options.prices) config.prices = { ...config.prices, ...options.prices };
   if (options.maxField !== undefined) config.maxField = options.maxField;
+}
+
+/**
+ * Shorten tool results from now on, inside and outside traces, by the rules `tracewright slim` saved.
+ * Takes the file's path or URL, or the rules themselves. null turns it off.
+ */
+export function useSlim(rules) {
+  config.slim = rules === null ? null : readRules(rules);
 }
 
 /** Serialize any value to a JSON string: handles errors, bigint, functions, circular refs. */
@@ -327,6 +338,7 @@ export async function trace(name, fn, opts = {}) {
     swap: opts.swap || {},
     models: opts.models || {},
     freeze: new Set(opts.freeze),
+    slim: opts.slim, // instead of the useSlim() rules
     frozen: new Map(),
     memo: opts.memo || null,
     // Ask models again after this step number, even when the input is unchanged. `true` means all of them.
@@ -408,7 +420,12 @@ export function currentRunId() {
 }
 
 // Wrappers: instrument a function once, call it normally everywhere.
-export const tool = (name, fn) => (...args) => span('tool', name, () => fn(...args), { input: args });
+export const tool = (name, fn) => async (...args) => {
+  const result = await span('tool', name, () => fn(...args), { input: args });
+  // After recording: the trace keeps the full result, so it can be replayed with other rules.
+  const keep = (als.getStore()?.run.slim ?? config.slim)?.tools[name]?.keep;
+  return keep && !isStream(result) ? shorten(result, args, keep) : result;
+};
 export const step = (name, fn) => (...args) => span('step', name, () => fn(...args), { input: args });
 export const llm = (name, fn, opts = {}) => (...args) =>
   span('llm', name, () => fn(...args), { input: args, ...opts });

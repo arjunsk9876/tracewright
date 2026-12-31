@@ -47,7 +47,7 @@ export function createMeter({ maxCost, maxReruns }) {
  * answer `tries` times. Calls already made by an earlier rerun are reused, but never between tries:
  * those exist to sample a varying model again.
  */
-function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
+export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
   const input = base.meta?.input;
   // Tools answer from the recording even when the agent calls them in another order.
   const recorded = () => {
@@ -95,7 +95,7 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
    * keyed by occurrence, like "tool search #1", since a fresh run may take its steps in another order.
    * Returns the ids that passed and failed, and how many runs reached every change.
    */
-  attempt.sample = async (times, { swap = {}, models = {}, fresh = true, untilPass = false, onRun } = {}) => {
+  attempt.sample = async (times, { swap = {}, models = {}, slim, fresh = true, untilPass = false, onRun } = {}) => {
     const out = { passed: [], failed: [], applied: 0 };
     for (let i = 0; i < times; i++) {
       meter.check();
@@ -104,7 +104,7 @@ function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
       let ok = false;
       try {
         const answer = await trace(base.name, (h) => ((id = h.id), agent(input)), {
-          dir, replay: base, swap, models, freeze, fresh, byOccurrence: true, memo: recorded(), meta: { input, [label]: base.id },
+          dir, replay: base, swap, models, slim, freeze, fresh, byOccurrence: true, memo: recorded(), meta: { input, [label]: base.id },
         });
         ok = Boolean(await pass(answer, input));
       } catch {
@@ -287,7 +287,7 @@ function byKey(run) {
   }));
 }
 
-function spend(spans, prices) {
+export function spend(spans, prices) {
   let tokens = 0;
   let cost = 0;
   for (const s of spans) {

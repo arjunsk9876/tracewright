@@ -10,6 +10,7 @@ It runs on your machine: no account, no dependencies, no telemetry.
 | Question | Command |
 | --- | --- |
 | Which steps can I cut? | `prune` |
+| Can it use fewer tokens, without me changing the agent? | `slim` |
 | Why does it only work sometimes? Did my fix help? | `flaky` |
 | Did my change make it worse? | `check` |
 | This run was fine and that one was not. Which step broke it? | `blame` |
@@ -94,6 +95,34 @@ npx tracewright prune check.js
 
 The results are as good as your `inputs` and `pass`. "Not needed" means not needed *for these inputs*, so use
 varied ones before you delete a step.
+
+## Use fewer tokens
+
+Tools often return a whole page when the answer needs a few lines, and you pay for the rest. `slim` finds how short
+each tool's results can be, and tests that the agent still passes as often as before:
+
+```bash
+node src/cli.js record examples/agent.js
+node src/cli.js slim examples/agent.js
+```
+
+```
+  shorter      tool search_docs: the best 10 lines or items are enough
+
+before  10 of 10 passed  1203 tok per run  $0.0025
+after   10 of 10 passed  596 tok per run  $0.0012
+51% fewer tokens
+```
+
+It saves the result to a small file. Load it where your app starts, and every `tool()` follows it:
+
+```js
+import { useSlim } from 'tracewright';
+useSlim('check.slim.json');
+```
+
+"Best" means the lines that share words with what the tool was asked for. No extra model call is made. Other questions
+may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
 
 ## It only works sometimes
 
@@ -185,7 +214,8 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 
 Early: version 0.1, not on npm yet.
 
-- `prune`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
+- `prune`, `slim`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
+- `slim` saves most on long results. On the small Qwen3 examples it saved 9% on one agent and nothing on the other.
 - The Anthropic SDK (1.25.0) has been tested against a stand-in for the API, not yet with real Claude replies.
 - The OpenAI SDK should work but has not been tested.
 

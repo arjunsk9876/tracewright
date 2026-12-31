@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { trace } from './index.js';
@@ -9,6 +10,7 @@ import { readSettings, writeSettings, configPath, monthUsage } from './plans.js'
 import { totalTokens } from './usage.js';
 import { diffRuns } from './diff.js';
 import { compareRates, lastResult, saveResult } from './history.js';
+import { slim } from './slim.js';
 import { check, readBaseline, writeBaseline } from './check.js';
 import { createServer } from './server.js';
 
@@ -21,6 +23,8 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
       --no-trim         skip trimming big results        --json            print the full report
       --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
+  tracewright slim <check.js> [options]                  shorten tool results, if it still passes
+      --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright check <check.js> [options]                 did it get worse? exits 1 if so
@@ -160,7 +164,7 @@ function plan(dir, [action, ...args], flags) {
   }
 }
 
-/** Runs you recorded, leaving out the reruns that prune, flaky, check and blame make. */
+/** Runs you recorded, leaving out the reruns that prune, slim, flaky, check and blame make. */
 const ownRuns = (dir) => listRuns(dir).filter((r) => !r.experiment);
 
 /** A check file exports agent(input) and pass(answer, input); name, inputs, freeze are optional. */
@@ -256,14 +260,50 @@ async function runFlaky(dir, [file], flags) {
   if (report.stopped) console.log(report.stopped);
 }
 
+/** A file next to the check file, and how to print its path. */
+function beside(file, ending) {
+  const path = resolve(file).replace(/\.[^./\\]+$/, '') + ending;
+  const near = relative(process.cwd(), path);
+  return { path, shown: near.startsWith('..') ? path : near };
+}
+
+async function runSlim(dir, [file], flags) {
+  const mod = await loadCheck(file);
+  const times = flags.times === undefined ? 5 : count(flags.times, '--times');
+  if (!times) throw new Error('--times needs at least 1');
+  const say = flags.json ? () => {} : console.log;
+  const report = await slim(mod.agent, {
+    runs: flags.runs ?? latestRuns(dir, mod, file), dir, times, pass: mod.pass, freeze: mod.freeze,
+    onStep: ({ verdict, name, keep, runs }) => say(`  ${verdict.padEnd(11)}  ${
+      runs ? `${runs} fresh runs`
+      : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': shorter results break the answer'}`}`),
+    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
+  });
+  const { path, shown } = beside(file, '.slim.json');
+  if (report.ok) writeFileSync(path, `${JSON.stringify(report.rules, null, 2)}\n`);
+  if (flags.json) return console.log(JSON.stringify(report, null, 2));
+  console.log('');
+  const { before, after } = report;
+  if (after) {
+    const row = (what, r) => console.log(`${what}  ${r.passed} of ${r.runs} passed  ${Math.round(r.tokens)} tok per run${r.cost ? `  ${usd(r.cost)}` : ''}`);
+    row('before', before);
+    row('after ', after);
+    if (after.tokens < before.tokens) console.log(`${Math.round((1 - after.tokens / before.tokens) * 100)}% fewer tokens`);
+  }
+  console.log(spentLine(report));
+  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'tracewright'`);
+  else if (report.reason) console.log(report.reason);
+  else if (report.stopped) console.log(`${report.stopped}, nothing saved`);
+  else if (after.passed < before.passed) console.log('it passed less often than before, so nothing was saved. If that looks like luck, use a higher --times');
+  else console.log('it did not use fewer tokens, so nothing was saved. An agent that gets less may take more steps');
+}
+
 /** Exit codes: 0 fine, 1 the agent got worse, 2 could not tell. */
 async function runCheck(dir, [file], flags) {
   const mod = await loadCheck(file);
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
-  const baselineFile = resolve(file).replace(/\.[^./\\]+$/, '') + '.baseline.json';
-  const near = relative(process.cwd(), baselineFile);
-  const shown = near.startsWith('..') ? baselineFile : near;
+  const { path: baselineFile, shown } = beside(file, '.baseline.json');
   const baseline = flags.save ? null : readBaseline(baselineFile);
   const inputs = mod.inputs ?? [undefined];
   const known = new Set(baseline?.map((r) => JSON.stringify(r.input ?? null)));
@@ -442,6 +482,7 @@ async function main() {
 
   if (cmd === 'record') return record(dir, pos);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
+  if (cmd === 'slim') return runSlim(dir, pos, flags);
   if (cmd === 'flaky') return runFlaky(dir, pos, flags);
   if (cmd === 'check') return runCheck(dir, pos, flags);
   if (cmd === 'blame') return runBlame(dir, pos, flags);

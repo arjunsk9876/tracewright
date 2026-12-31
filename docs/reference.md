@@ -40,6 +40,34 @@ Options: `--models a,b`, `--tries n`, `--confirm n`, `--max-cost usd`, `--run id
 `prune(agent, { runs, pass, freeze, models, tries, confirm, maxCost })`. The agent is called with the `meta.input`
 you recorded: `trace(name, () => agent(input), { meta: { input } })`.
 
+## Slim
+
+`prune` tells you what to change. `slim` makes one change for you: it shortens tool results before the model sees them.
+
+**What is kept.** Text is split into lines and sentences, lists into items. The ones sharing the most words with the
+tool's arguments stay, in their original order, and rare words count for more. JSON stays valid and objects keep their
+fields. Results under 200 characters are never cut, nor are results where no word matches.
+
+**How it is tested.** The original agent runs `--times` times per input (default 5). Then each tool, biggest results
+first, is tried with 10, 30 and 100 lines or items, and the first size that passes on every input is kept. At the end
+all of it runs `--times` times per input. The rules are saved to `<check file>.slim.json` only if the agent passed at
+least as often as the original, on fewer tokens. Models are asked again each time; tools answer from the recording.
+
+**Before you trust it**
+
+- **Lines that matter for other questions can get cut.** Matching is by word, so a search for "cost" does not find
+  "price". On a 12,000 character page and 18 searches, 10 lines held the needed line 16 times and 30 lines 17 times. Put questions of every kind you expect in `inputs`.
+- **Shorter is not always cheaper.** An agent that picks its own tools may search again when it gets less. On Qwen3 4B,
+  `examples/picks-tools.js` went from 499 to 579 tokens per run, so nothing was saved. Small results gain little too:
+  `examples/local.js` used 9% fewer tokens.
+- A few runs can miss a small drop. Use a higher `--times` before you rely on it.
+- Only tools wrapped with `tool()` are shortened, and code that reads the result itself gets the short one too.
+- Recordings keep the full result. What the model got is in the input of its call.
+
+Options: `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `slim(agent, { runs, pass, times, freeze, maxCost })`
+returns `{ ok, rules, before, after }`. `useSlim(rules)` takes a path, a file URL or the rules; `useSlim(null)` turns it off.
+To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 10 } } }`.
+
 ## Flaky
 
 Each recorded input is run `--times` times (default 5). The model is asked again every time; tools answer from
@@ -109,7 +137,7 @@ are not found.
 Swapping a step makes the model calls after it run again, and they may pass by luck. So when a swap works, the
 bad run is also tried without it. If that can pass too, the step is not blamed.
 
-Reruns made by `prune`, `flaky`, `check` and `blame` are hidden from `ls`; use `ls --all` to see them.
+Reruns made by `prune`, `slim`, `flaky`, `check` and `blame` are hidden from `ls`; use `ls --all` to see them.
 
 ## Your plans and costs
 
