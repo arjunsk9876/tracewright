@@ -27,7 +27,7 @@ const price = (text) => `It is $${text.match(/\$([\d,]+)/)[1]}.`;
 
 test('facts sees an answer follow the tool, without running the tool again', async () => {
   const { facts: [f, ...more], ran, report, listed } = await testing({ result: 'Pro is $1,240 a month.', say: price, pass: (a) => a.includes('1,240') });
-  assert.deepEqual([f.number, f.tools, f.follows, f.ignores, f.accepted, more.length, ran], ['1240', ['look'], 2, 0, 0, 0, 1]);
+  assert.deepEqual([f.value, f.tools, f.follows, f.ignores, f.accepted, more.length, ran], ['1240', ['look'], 2, 0, 0, 0, 1]);
   assert.equal(listed.filter((r) => r.experiment === 'facts').length, report.reruns);
 });
 
@@ -44,6 +44,34 @@ test('facts changes numbers inside data, and catches a pass() that accepts them'
 test('facts leaves numbers from the question, dates and versions alone, and lists numbers without a source', async () => {
   const r = await testing({ input: 'for 3 people?', result: '3 seats, v2.0, since 2024-01-05', say: () => 'For 3 people since 2024-01-05 on v2.0 it is 99.' });
   assert.deepEqual([r.facts, r.unsourced], [[], ['99']]);
+});
+
+test('facts changes a name everywhere, and sees the answer follow', async () => {
+  const seen = [];
+  const { facts: [f, ...more] } = await testing({
+    result: { owner: 'Priya Shah', mail: 'priya@acme.com', note: 'Ask Priya about billing.' },
+    say: (d) => (seen.push(d), `Contact ${d.owner}.`),
+  });
+  assert.deepEqual([f.kind, f.value, f.changedTo, f.follows, more.length], ['name', 'Priya Shah', 'Marlow Kestrel', 2, 0]);
+  assert.deepEqual(seen.at(-1), { owner: 'Marlow Kestrel', mail: 'marlow@acme.com', note: 'Ask Marlow about billing.' });
+});
+
+test('facts catches a name that does not come from the tool', async () => {
+  const { facts: [f] } = await testing({ result: 'The capital is Canberra.', say: () => "It is Canberra, Australia's capital." });
+  assert.deepEqual([f.value, f.follows, f.ignores], ['Canberra', 0, 2]);
+});
+
+test('facts catches a model that argues with the tool', async () => {
+  const { facts: [f] } = await testing({ result: 'The capital is Canberra.', say: (r) => (r.includes('Canberra') ? 'It is Canberra.' : 'It is Canberra, not Marlow.') });
+  assert.deepEqual([f.follows, f.ignores], [0, 2]);
+});
+
+test('facts leaves plain words, days and names from the question alone', async () => {
+  const r = await testing({
+    input: 'Who is Priya?', result: 'The Billing page: Priya runs billing on Monday. Uses the API, Node.js.',
+    say: () => "The answer: Priya runs Billing on Monday. She doesn't use the API or Node.js. Don't ask.",
+  });
+  assert.deepEqual(r.facts, []);
 });
 
 test('facts says so when the agent never passes', async () => {

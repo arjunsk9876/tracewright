@@ -133,8 +133,8 @@ may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
 
 ## Is it using your tools, or its memory?
 
-A right answer can come from the wrong place: the model already knew it, or guessed. `facts` takes each number in an
-answer that came from a tool, changes it in the tool's result, and runs the agent again. The answer should change too.
+A right answer can come from the wrong place: the model already knew it, or guessed. `facts` takes each number
+and name in an answer that came from a tool, changes it in the tool's result, and runs the agent again. The answer should change too.
 
 ```bash
 node src/cli.js facts examples/agent.js
@@ -146,8 +146,11 @@ How much is Pro?
   used      20 from search_docs, changed to 53: the answer followed in 3 of 3 runs
 ```
 
-`IGNORED` means the old number was still there, so it did not come from the tool. `WEAK TEST` means your `pass`
-accepted the changed number too, so it would not notice a wrong one.
+`IGNORED` means the old value was still there, so it did not come from the tool. `WEAK TEST` means your `pass`
+accepted the changed value too, so it would not notice a wrong one.
+
+Small models really do this. With the capital changed in the tool's result, Qwen3 4B answered "The capital of Australia
+is Canberra, not Marlow." Right here, but it would do the same when your data is newer than its memory.
 
 ## It only works sometimes
 

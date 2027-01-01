@@ -330,20 +330,20 @@ async function runFacts(dir, [file], flags) {
       if (!total) continue; // stopped before its first run
       if (f.ignores) ignored++;
       const verdict = f.ignores ? 'IGNORED' : f.follows ? 'used' : 'unclear';
-      console.log(`  ${verdict.padEnd(8)}  ${f.number} from ${clean(f.tools.join(', '))}, changed to ${f.changedTo}: ${
-        f.ignores ? `the answer still said ${f.number} in ${f.ignores} of ${total} runs`
+      console.log(`  ${verdict.padEnd(8)}  ${f.value} from ${clean(f.tools.join(', '))}, changed to ${f.changedTo}: ${
+        f.ignores ? `the answer still said ${f.value} in ${f.ignores} of ${total} runs`
         : f.follows ? `the answer followed in ${f.follows} of ${total} runs`
-        : 'the answer had neither number, or both'}`);
+        : 'no run gave a clear answer'}`);
       if (f.example) console.log(`            see one:  tracewright show ${f.example}`);
-      if (f.accepted) console.log(`  WEAK TEST  pass() also accepts ${f.changedTo}, so it would not notice a wrong number`);
+      if (f.accepted) console.log(`  WEAK TEST  pass() also accepts ${f.changedTo}, so it would not notice a wrong ${f.kind}`);
     }
     if (unsourced.length) console.log(`  no source  ${unsourced.join(', ')}: in no tool result, so worked out or made up`);
-    if (!found.length && !unsourced.length) console.log('  no number in this answer came from a tool, so there is nothing to change');
+    if (!found.length && !unsourced.length) console.log('  no number or name in this answer came from a tool, so there is nothing to change');
     console.log('');
   }
-  if (ignored) console.log('IGNORED means the number came from somewhere else: the model\'s memory, or your prompt');
+  if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt');
   console.log(spentLine(report));
-  if (report.stopped) console.log(`${report.stopped}, so not every number was tested`);
+  if (report.stopped) console.log(`${report.stopped}, so not everything was tested`);
 }
 
 async function runSlim(dir, [file], flags) {
