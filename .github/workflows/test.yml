@@ -20,3 +20,22 @@ jobs:
       # The example agent is offline, so this costs nothing. First a baseline, then a check against it.
       - run: node src/cli.js check examples/agent.js --save
       - run: node src/cli.js check examples/agent.js
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest Python with the SDKs as they were before httpx2, and the newest with the current ones.
+        include:
+          - { python-version: '3.10', sdks: 'anthropic<1 openai<2' }
+          - { python-version: '3.14', sdks: 'anthropic openai' }
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install . ${{ matrix.sdks }}
+      - run: python -m unittest discover -s tests -v
+      - run: tracewright prune examples/agent.py
