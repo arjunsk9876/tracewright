@@ -255,7 +255,7 @@ export async function span(kind, name, fn, opts = {}) {
     usage: (u) => void (rec.usage = normUsage(u)),
     model: (m) => void (rec.model = m),
   };
-  const inside = { run, parent: rec.id };
+  const inside = { run, parent: rec.id, kind };
 
   const finish = (status) => {
     rec.status = status;
@@ -400,17 +400,30 @@ export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS]);
 const HELPERS = new Set(['chat.completions.stream', 'chat.completions.runTools', 'responses.stream']);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
-/** An Anthropic client whose requests are recorded as they are sent, for SDK helpers that send several by themselves. */
-function recordingClient(client, billing) {
-  const fetch = recordingFetch(client.fetch ?? globalThis.fetch, (request, send) => {
-    const { instruct } = als.getStore()?.run ?? {};
-    if (instruct) request = withInstruction('beta.messages.create', request, instruct);
-    return span('llm', 'beta.messages.create', () => send(request), {
-      input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
-    });
+/** Records one model request that is made with fetch. */
+function recordRequest(name, request, send, billing) {
+  const { instruct } = als.getStore().run;
+  if (instruct) request = withInstruction(name, request, instruct);
+  return span('llm', name, () => send(request), {
+    input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
   });
-  return client.withOptions({ fetch });
 }
+
+// Outside a trace nothing is recorded, and a call inside a recorded model call is already part of that one.
+const notRecorded = () => !als.getStore() || als.getStore().kind === 'llm';
+
+/** An Anthropic client whose requests are recorded as they are sent, for SDK helpers that send several by themselves. */
+const recordingClient = (client, billing) => client.withOptions({
+  fetch: recordingFetch(client.fetch ?? globalThis.fetch, (request, send) => recordRequest('beta.messages.create', request, send, billing), notRecorded),
+});
+
+/**
+ * A fetch that records every model call made with it, for libraries that wrap() does not know:
+ *   const openai = createOpenAI({ fetch: recordFetch() });
+ * Knows the paths of Anthropic's messages and of OpenAI's chat completions and responses, which many others use too.
+ */
+export const recordFetch = (fetch = (...args) => globalThis.fetch(...args)) => recordingFetch(fetch, (request, send, { name, url, headers }) =>
+  recordRequest(name, request, send, billingOf({ baseURL: url.href, apiKey: headers.get('x-api-key') ?? headers.get('authorization')?.replace(/^Bearer /i, '') })), notRecorded);
 
 /**
  * Trace every model call made through an Anthropic or OpenAI style client:

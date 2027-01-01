@@ -267,7 +267,7 @@ async function tryInstructions(report, ignored, { instructions, times, dir, onFi
   report.tried = [];
   const example = loadRun(dir, ignored[0].fact.example);
   if (!example.spans.some((s) => s.kind === 'llm' && MODEL_CALLS.has(s.name))) {
-    report.reason = 'an instruction can only be added to calls made through wrap(client)';
+    report.reason = 'an instruction can only be added to calls made through wrap(client) or recordFetch()';
     return;
   }
   for (const instruct of instructions) {

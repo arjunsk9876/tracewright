@@ -39,7 +39,7 @@ go over by one rerun. If nothing was recorded yet, recording each input counts t
 - **Models vary.** While searching, one pass is enough and recorded replies are reused. At the end, all cuts
   together are run 3 times per input with every model call made again (`--confirm n`), and the pass count is
   reported. If any fail, the original agent is run as often for comparison. Use `--tries 3` for a stricter search.
-- Cheaper models are only tried on calls made through `wrap(client)`.
+- Cheaper models are only tried on calls made through `wrap(client)` or `recordFetch()`.
 - `untested` means the agent took a path that skipped a changed step, so passing proves nothing about it.
 
 **When the model picks the tools.** The path can change from run to run, so:
@@ -73,7 +73,7 @@ If one of them sends, saves or changes something, list it in freeze.
 here, is not: it makes every rerun run the tool again, so leave it out of what you pass to `tool()`.
 
 A tool that is not wrapped with `tool()` always runs for real. You see "used without tool()" when the model asked for
-a tool and got an answer, but no step was recorded in between. That needs model calls made through `wrap(client)`.
+a tool and got an answer, but no step was recorded in between. That needs model calls made through `wrap(client)` or `recordFetch()`.
 `record` says it right away. You also see it when your agent refused the call itself, and then it is fine.
 
 If a tool in `freeze` is not wrapped at all, the command stops with an error: before the first rerun when your
@@ -142,7 +142,7 @@ in that answer that is also in a tool result is then changed in all tool results
 - The change is made on the way to the agent. Your tools answer from the recording, and the trace shows the real result.
 - A sum or a converted price has `no source`, even when it is right.
 
-**`--fix`** runs when something was ignored. It adds an instruction to every model call made through `wrap(client)`, first at the
+**`--fix`** runs when something was ignored. It adds an instruction to every model call made through `wrap(client)` or `recordFetch()`, first at the
 end of the prompt, then in the system prompt, and stops when every answer follows. Calls made another way cannot be changed.
 It is only suggested if all normal runs with it still pass. In an agent with several turns, "at the end" means after every
 user message and tool result.
@@ -267,6 +267,13 @@ again in reruns. What the SDK passes them besides their input is left out of the
 `.withResponse()` is only available outside one.
 
 OpenAI sends no token count for a chat stream unless you set `stream_options: { include_usage: true }`.
+
+**Other libraries.** `recordFetch()` returns a `fetch` that records model calls, for any library that accepts one:
+`createOpenAI({ fetch: recordFetch() })`. Pass your own as `recordFetch(myFetch)`. It records requests whose path ends in
+`/messages`, `/chat/completions` or `/responses`, which many providers and local servers use too, and lets every other request
+through. Only the request body is stored, never the headers with your key. Calls are not recorded twice if you also use `wrap`.
+Prefer `wrap` for the official Anthropic SDK: `recordFetch` leaves its message threads on, so a recorded request can hold only the
+newest messages.
 
 Checked against `@anthropic-ai/sdk` 1.25.0 and `openai` 7.83.0, each with a local stand-in for the API.
 

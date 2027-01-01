@@ -110,6 +110,13 @@ npx tracewright record check.js    # run it once per input
 npx tracewright audit check.js
 ```
 
+Another library, such as the Vercel AI SDK? If it lets you pass a `fetch`, give it `recordFetch()` instead of using `wrap`:
+
+```js
+import { recordFetch } from 'tracewright';
+const openai = createOpenAI({ fetch: recordFetch() });
+```
+
 > **Reruns execute your tools.** Wrap anything that sends, pays, writes or deletes with `tool()` and list it in
 > `freeze`. Reruns also make real model calls: they stop after about $1, or what you set with `--max-cost`.
 > Models without a known price are not capped. If a tool ran for real, the command tells you which one and why.
@@ -292,7 +299,7 @@ Early: version 0.1, not on npm yet.
   with 20 of 20 answers right before and after. It tried 30 lines first, saw only 15 of 20 pass, and chose 100.
   Pages under 30 lines are not shortened.
 - The Anthropic SDK (1.25.0) and the OpenAI SDK (7.83.0) have been tested against a stand-in for each API, not yet with
-  real replies.
+  real replies. `recordFetch` was tested through those two, not yet with the Vercel AI SDK itself.
 
 Traces are plain files in `./.tracewright/`. They contain your prompts and results as they are, secrets included,
 so add that folder to your `.gitignore`.
