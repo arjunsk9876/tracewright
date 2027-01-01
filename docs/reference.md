@@ -291,7 +291,7 @@ Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 wit
 ## Instrument your agent
 
 ```js
-import { configure, trace, llm, tool, span } from 'shorn';
+import { configure, trace, llm, tool, span } from 'getshorn';
 
 configure({ prices: { 'my-model': { input: 3, output: 15 } } }); // USD per 1M tokens, optional
 

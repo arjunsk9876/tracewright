@@ -12,7 +12,7 @@ function project(files, fn) {
   const run = (...args) => spawnSync(process.execPath, [resolve('src/cli.js'), ...args], { cwd: dir, encoding: 'utf8' });
   try {
     mkdirSync(join(dir, 'node_modules'));
-    symlinkSync(resolve('.'), join(dir, 'node_modules/shorn'), 'dir');
+    symlinkSync(resolve('.'), join(dir, 'node_modules/getshorn'), 'dir');
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), typeof text === 'string' ? text : JSON.stringify(text));
     fn(run, dir);
   } finally {
@@ -43,7 +43,7 @@ test('init writes a check file that works once its TODOs are filled in', () => {
     ['module', 'check.js', 'export default async (q) => look(q);', 'the default export'],
     [undefined, 'check.mjs', 'module.exports = { run: async (q) => look(q) };', 'run\\(\\)'],
   ]) {
-    const get = type ? "import { tool } from 'shorn';" : "const tool = (n, f) => async (q) => (await import('shorn')).tool(n, f)(q);";
+    const get = type ? "import { tool } from 'getshorn';" : "const tool = (n, f) => async (q) => (await import('getshorn')).tool(n, f)(q);";
     project({ 'package.json': { type }, 'bot.js': `${get}\nconst look = tool('look', async () => 'Pro is $24.');\n${source}` }, (run, dir) => {
       const first = run('init', 'bot.js');
       assert.match(first.stdout, new RegExp(`^wrote ${file}, using ${name} from bot\\.js`), first.stderr);
@@ -72,10 +72,10 @@ test('init knows the Vercel AI SDK, where the client is a provider', () => {
   };
   const made = shown("import { createOpenAI } from '@ai-sdk/openai';\nconst openai = createOpenAI({});");
   assert.match(made, /bot\.js:2  const openai = createOpenAI\(\{\}\);\n/);
-  assert.match(made, /import \{ recordFetch, tool as record \} from 'shorn'/);
+  assert.match(made, /import \{ recordFetch, tool as record \} from 'getshorn'/);
   assert.doesNotMatch(made, /wrap\(/);
   assert.match(shown("import { openai } from '@ai-sdk/openai';"), /bot\.js:1  import \{ openai \}/);
-  assert.doesNotMatch(shown("import { createOpenAI } from '@ai-sdk/openai';\nimport { recordFetch } from 'shorn';\nconst openai = createOpenAI({ fetch: recordFetch() });"), /let shorn see/);
+  assert.doesNotMatch(shown("import { createOpenAI } from '@ai-sdk/openai';\nimport { recordFetch } from 'getshorn';\nconst openai = createOpenAI({ fetch: recordFetch() });"), /let shorn see/);
 });
 
 test('record says so when it saw no model call', () => {

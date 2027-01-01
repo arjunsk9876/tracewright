@@ -436,7 +436,7 @@ async function runSlim(dir, [file], flags) {
   if (report.ok && switchedOff.length) {
     console.log(`\nwith this file these tools no longer run: ${switchedOff.join(', ')}\nIf one of them saves, sends or changes anything, list it in freeze and run this again.`);
   }
-  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'shorn'`);
+  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'getshorn'`);
   else if (report.reason) console.log(report.reason);
   else if (report.stopped) console.log(`${report.stopped}, nothing saved`);
   else if (after.passed < before.passed) console.log('it passed less often than before, so nothing was saved. If that looks like luck, use a higher --times');
@@ -519,7 +519,7 @@ function runInit([agentFile]) {
   const steps = [];
   if (notRecorded?.length || (agent && !recorded)) {
     const where = notRecorded.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
-    const load = (names) => (commonjs ? `const { ${names.replace(' as ', ': ')} } = require('shorn');` : `import { ${names} } from 'shorn';`);
+    const load = (names) => (commonjs ? `const { ${names.replace(' as ', ': ')} } = require('getshorn');` : `import { ${names} } from 'getshorn';`);
     steps.push(`in ${clean(agentFile)}, let shorn see your model calls and tools:${where}
 ${aiSdk ? `       ${load('recordFetch, tool as record')}
        const openai = createOpenAI({ fetch: recordFetch() });   // or createAnthropic, and so on

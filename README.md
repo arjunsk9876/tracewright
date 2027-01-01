@@ -70,9 +70,11 @@ what to do:
 ## Use it on your agent
 
 ```bash
-npm install shorn
+npm install getshorn
 npx shorn init my-agent.js     # the file that exports your agent
 ```
+
+The package is called `getshorn`, the command `shorn`.
 
 `init` writes a check file, `check.js`, and lists what is left for you: fill in a few questions with their answers, and
 wrap your client and tools so they are recorded. It reads your file but does not run or change it.
@@ -82,7 +84,7 @@ A check file is small: some inputs, your agent, and how to tell a good answer. T
 ```js
 // check.js
 import Anthropic from '@anthropic-ai/sdk';
-import { tool, wrap } from 'shorn';
+import { tool, wrap } from 'getshorn';
 
 const client = wrap(new Anthropic());               // records every model call
 const search = tool('search', async (query) => {    // records a tool
@@ -116,7 +118,7 @@ With the Vercel AI SDK, give the provider `recordFetch()` instead of using `wrap
 accept a `fetch` and talk to an API in OpenAI's, Anthropic's or Google's format:
 
 ```js
-import { recordFetch, tool as record } from 'shorn';
+import { recordFetch, tool as record } from 'getshorn';
 
 const openai = createOpenAI({ fetch: recordFetch() });
 // and in each tool:  execute: record('search', async ({ query }) => ...)
@@ -157,7 +159,7 @@ something in `freeze`, so they are never switched off: an answer can look fine w
 It saves the result to a small file. Load it where your app starts, and every `tool()` follows it:
 
 ```js
-import { useSlim } from 'shorn';
+import { useSlim } from 'getshorn';
 useSlim('check.slim.json');
 ```
 
