@@ -49,8 +49,9 @@ tool's arguments stay, in their original order, and rare words count for more. J
 fields. Results under 200 characters are never cut, nor are results where no word matches. A short page or list has nothing to cut.
 
 **How it is tested.** The original agent runs `--times` times per input (default 5). Then each tool, biggest results
-first, is tried with 30 and 100 lines or items, and the first size that passes on every input is kept. At the end
-all of it runs `--times` times per input. The rules are saved to `<check file>.slim.json` only if the agent passed at
+first, is tried with 30 and 100 lines or items, and the first size that passes on every input is kept. One miss is
+forgiven if the next two runs pass, because models slip now and then. At the end all of it runs `--times` times per
+input. If it passes less often than the original, the next size up gets the same check. The rules are saved to `<check file>.slim.json` only if the agent passed at
 least as often as the original, on fewer tokens. Models are asked again each time; tools answer from the recording.
 
 **Before you trust it**

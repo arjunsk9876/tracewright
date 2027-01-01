@@ -96,6 +96,21 @@ test('slim refuses rules that only passed by luck', async () => {
   assert.deepEqual([report.ok, report.before.passed, report.after.passed], [false, 3, 0]);
 });
 
+test('slim forgives one miss, but not two', async () => {
+  const missing = (misses) => {
+    let short = 0;
+    return (t) => (t.split('\n').length < 50 && misses.includes(short++) ? 'wrong' : 'right');
+  };
+  assert.deepEqual((await slimming({ reply: missing([0]) })).report.rules, { tools: { search: { keep: 30 } } });
+  assert.deepEqual((await slimming({ reply: missing([0, 2]) })).report.rules, { tools: { search: { keep: 100 } } });
+});
+
+test('slim tries the next size up when the final check fails', async () => {
+  let short = 0;
+  const { report } = await slimming({ reply: (t) => (t.split('\n').length < 50 && short++ > 0 ? 'wrong' : 'right') });
+  assert.deepEqual([report.ok, report.rules, report.after.passed], [true, { tools: { search: { keep: 100 } } }, 3]);
+});
+
 test('slim stops at the limits and says so', async () => {
   const { report } = await slimming({ reply: () => 'right', maxReruns: 4 });
   assert.equal(report.ok, false);

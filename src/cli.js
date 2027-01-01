@@ -311,8 +311,9 @@ async function runSlim(dir, [file], flags) {
   const { runs, maxCost } = await runsFor(dir, mod, file, flags);
   const report = await slim(mod.agent, {
     runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze,
-    onStep: ({ verdict, name, keep, runs }) => say(`  ${verdict.padEnd(11)}  ${
-      runs ? `${runs} fresh runs`
+    onStep: ({ verdict, name, keep, runs, passed }) => say(`  ${verdict.padEnd(11)}  ${
+      verdict === 'longer' ? `only ${passed} of ${runs} passed: trying the next size up, ${runs} fresh runs`
+      : runs ? `${runs} fresh runs`
       : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': shorter results break the answer'}`}`),
   });
   const { path, shown } = beside(file, '.slim.json');

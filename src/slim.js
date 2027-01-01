@@ -85,8 +85,9 @@ export function readRules(source) {
  * Find how short each tool's results can be while the agent still passes. Tools answer from the
  * recordings; models are asked again every time.
  *
- * One pass per input is enough while searching. At the end the rules are run `times` times per input and
- * must pass at least as often as the original agent, on fewer tokens. Only then is `ok` true.
+ * While searching, each input has to pass once, or twice in a row after one miss. At the end the rules are run
+ * `times` times per input and must pass at least as often as the original agent, on fewer tokens. Only then is
+ * `ok` true. Rules that pass less often are tried once more at the next size up.
  */
 export async function slim(agent, {
   runs, pass, dir = defaultDir(), times = 5, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, onStep,
@@ -119,6 +120,12 @@ export async function slim(agent, {
     return sum;
   };
 
+  /** A run that passed with these rules. Models slip now and then, so one miss is forgiven if the next two pass. */
+  const passing = async (c, using) => {
+    const once = async () => (await c.attempt.sample(1, { slim: using })).passed[0];
+    return (await once()) ?? ((await once()) && once());
+  };
+
   const cuts = (spans, name, keep) => spans.some((s) =>
     s.kind === 'tool' && s.name === name && s.status === 'ok' && sizeOf(shorten(s.output, s.input, keep)) < sizeOf(s.output));
 
@@ -132,6 +139,7 @@ export async function slim(agent, {
     for (const s of cases.flatMap((c) => c.base.spans)) {
       if (s.kind === 'tool' && s.status === 'ok' && !s.stream) sizes.set(s.name, (sizes.get(s.name) ?? 0) + sizeOf(s.output));
     }
+    const nextSize = new Map();
     // Biggest first: that is where the tokens are.
     for (const name of [...sizes.keys()].sort((a, b) => sizes.get(b) - sizes.get(a))) {
       const levels = LEVELS.filter((keep) => cases.some((c) => cuts(c.base.spans, name, keep)));
@@ -143,9 +151,9 @@ export async function slim(agent, {
         let ok = true;
         let reached = false;
         for (const c of cases) {
-          const { passed } = await c.attempt.sample(1, { slim: next });
-          if (!(ok = passed.length === 1)) break;
-          reached ||= cuts(loadRun(dir, passed[0]).spans, name, keep);
+          const id = await passing(c, next);
+          if (!(ok = Boolean(id))) break;
+          reached ||= cuts(loadRun(dir, id).spans, name, keep);
         }
         if (!ok) continue;
         // An agent that picks its tools may not have used this one: then passing proves nothing.
@@ -153,6 +161,7 @@ export async function slim(agent, {
         if (reached) {
           rules.tools[name] = { keep };
           kept = keep;
+          nextSize.set(name, levels[levels.indexOf(keep) + 1]);
         }
         break;
       }
@@ -161,7 +170,16 @@ export async function slim(agent, {
     if (!Object.keys(rules.tools).length) return report({ before, reason: 'no tool result can be made shorter' });
 
     onStep?.({ verdict: 'final check', runs: times * cases.length });
-    const after = await measure(rules);
+    let after = await measure(rules);
+    const longer = Object.fromEntries(Object.keys(rules.tools).flatMap((name) => {
+      const size = nextSize.get(name); // none: this tool gets its full result back
+      return size ? [[name, { keep: size }]] : [];
+    }));
+    if (after.passed < before.passed && Object.keys(longer).length) {
+      onStep?.({ verdict: 'longer', passed: after.passed, runs: times * cases.length });
+      rules.tools = longer;
+      after = await measure(rules);
+    }
     return report({ before, after, ok: after.passed >= before.passed && after.tokens < before.tokens });
   } catch (err) {
     if (err instanceof LimitReached) return report({ ...(before ? { before } : {}), stopped: err.message });
