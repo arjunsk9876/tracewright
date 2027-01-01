@@ -358,7 +358,7 @@ async function runSlim(dir, [file], flags) {
       verdict === 'eased' ? `only ${passed} of ${runs} passed: cutting less, ${runs} fresh runs`
       : verdict === 'not needed' ? `tool ${clean(name)}: switched off`
       : runs ? `${runs} fresh runs`
-      : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': shorter results break the answer'}`}`),
+      : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': the answer breaks when it is cut'}`}`),
   });
   const { path, shown } = beside(file, '.slim.json');
   if (report.ok) writeFileSync(path, `${JSON.stringify(report.rules, null, 2)}\n`);
