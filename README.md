@@ -70,7 +70,7 @@ what to do:
 ## Use it on your agent
 
 ```bash
-npm install github:arjunsk9876/shorn
+npm install shorn
 npx shorn init my-agent.js     # the file that exports your agent
 ```
 
@@ -297,7 +297,7 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 
 ## Status
 
-Early: version 0.1, not on npm yet.
+Early: version 0.1.
 
 - `audit`, `prune`, `slim`, `facts`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
 - `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3422 to 1422 tokens per run,
