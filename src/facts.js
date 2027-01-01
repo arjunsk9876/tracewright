@@ -225,8 +225,7 @@ export async function facts(agent, {
     if (!(err instanceof LimitReached)) throw err;
     stopped = err.message;
   }
-  const { reruns, spent, unpriced } = meter;
-  return { inputs, ...(fixed ? { fix: fixed } : {}), reruns, spent, unpriced, ...(stopped ? { stopped } : {}) };
+  return { inputs, ...(fixed ? { fix: fixed } : {}), ...meter.totals(), ...(stopped ? { stopped } : {}) };
 }
 
 /** Tests every ignored value again with each instruction, until one makes the answer follow every time. */

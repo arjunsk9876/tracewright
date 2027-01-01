@@ -7,6 +7,7 @@ import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 import { readRules, shorten } from './slim.js';
 import { recordingFetch } from './fetch.js';
+import { wrapped } from './real.js';
 
 export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
@@ -494,16 +495,22 @@ export function currentRunId() {
 const ownArgs = (args) => args.filter((a, i) => i === 0 || !(a?.controller instanceof AbortController || a?.toolUseBlock || a?.toolCall || a?.toolCallId));
 
 // Wrappers: instrument a function once, call it normally everywhere.
-export const tool = (name, fn) => async (...args) => {
-  const run = als.getStore()?.run;
-  const rule = (run?.slim ?? config.slim)?.tools[name];
-  const off = rule?.off === true;
-  let result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: ownArgs(args) });
-  if (off) return structuredClone(rule.returns);
-  // After recording: the trace keeps the full result, so it can be replayed with other rules.
-  if (run?.edit && !isStream(result)) result = run.edit(result);
-  return rule?.keep && !isStream(result) ? shorten(result, ownArgs(args), rule.keep) : result;
+export const tool = (name, fn) => {
+  wrapped.add(name);
+  return async (...args) => {
+    const run = als.getStore()?.run;
+    const rule = (run?.slim ?? config.slim)?.tools[name];
+    const off = rule?.off === true;
+    let result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: ownArgs(args) });
+    if (off) return structuredClone(rule.returns);
+    // After recording: the trace keeps the full result, so it can be replayed with other rules.
+    if (run?.edit && !isStream(result)) result = run.edit(result);
+    return rule?.keep && !isStream(result) ? shorten(result, ownArgs(args), rule.keep) : result;
+  };
 };
-export const step = (name, fn) => (...args) => span('step', name, () => fn(...args), { input: args });
+export const step = (name, fn) => {
+  wrapped.add(name);
+  return (...args) => span('step', name, () => fn(...args), { input: args });
+};
 export const llm = (name, fn, opts = {}) => (...args) =>
   span('llm', name, () => fn(...args), { input: args, ...opts });

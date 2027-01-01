@@ -10,6 +10,7 @@ import { loadRun, defaultDir } from './store.js';
 import { diffRuns } from './diff.js';
 import { totalTokens, costOf } from './usage.js';
 import { isRepeat, useOf } from './waste.js';
+import { createWatch, guardFrozen } from './real.js';
 
 function mustLoad(dir, id) {
   const run = loadRun(dir, id);
@@ -23,8 +24,9 @@ export class LimitReached extends Error {}
 /** A model call failed, so the experiment cannot say anything more. */
 export class ModelFailed extends LimitReached {}
 
-/** Counts reruns and live model spend across one experiment, and stops it at the limits. */
+/** Counts reruns, live model spend and real tool runs across one experiment, and stops it at the limits. */
 export function createMeter({ maxCost, maxReruns }) {
+  const watch = createWatch();
   return {
     reruns: 0,
     spent: 0,
@@ -40,6 +42,12 @@ export function createMeter({ maxCost, maxReruns }) {
         else if (s.status !== 'error') this.unpriced++;
       }
     },
+    watch,
+    /** What every report ends with. */
+    totals() {
+      const { reruns, spent, unpriced } = this;
+      return { reruns, spent, unpriced, ...watch.report() };
+    },
   };
 }
 
@@ -50,6 +58,7 @@ export function createMeter({ maxCost, maxReruns }) {
  */
 export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }) {
   const input = base.meta?.input;
+  guardFrozen(base.spans, freeze);
   // Tools answer from the recording even when the agent calls them in another order.
   const recorded = () => {
     const parents = new Set(base.spans.map((s) => s.parent));
@@ -82,6 +91,8 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
       }
       const { spans } = mustLoad(dir, id);
       meter.add(spans);
+      meter.watch.add(spans, { id, base });
+      guardFrozen(spans, freeze);
       if (!ok) return { ok: false, id, spans, error };
       // A changed result can send the agent down another path where a change never happens.
       // Passing then proves nothing about that step.
@@ -114,6 +125,8 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
       }
       const { spans } = mustLoad(dir, id);
       meter.add(spans);
+      meter.watch.add(spans, { id, base });
+      guardFrozen(spans, freeze);
       // A bad key or a rate limit says nothing about how reliable the agent is.
       const error = ok ? undefined : apiError(spans);
       if (error) throw new ModelFailed(`a model call failed: ${error}`);
@@ -130,7 +143,15 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
 
 export const LIMITS = { maxCost: 1, maxReruns: 200 };
 
-export async function blame(agent, { good, bad, pass, dir = defaultDir(), tries = 1, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, meter = createMeter({ maxCost, maxReruns }) }) {
+export async function blame(agent, options) {
+  const { maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns } = options;
+  const meter = options.meter ?? createMeter({ maxCost, maxReruns });
+  const result = await findCulprit(agent, { ...options, meter });
+  // With a shared meter the caller reports these.
+  return options.meter ? result : { ...result, ...meter.watch.report() };
+}
+
+async function findCulprit(agent, { good, bad, pass, dir = defaultDir(), tries = 1, freeze = [], meter }) {
   const [a, b] = [good, bad].map((id) => mustLoad(dir, id));
   const attempt = rerunner(agent, b, { pass, dir, tries, freeze, label: 'blame', meter });
 
@@ -208,8 +229,7 @@ export async function flaky(agent, {
       break;
     }
   }
-  const { reruns, spent, unpriced } = meter;
-  return { inputs, reruns, spent, unpriced, ...(stopped ? { stopped } : {}) };
+  return { inputs, ...meter.totals(), ...(stopped ? { stopped } : {}) };
 }
 
 /** Same shape, no content: what a step would look like if it had found nothing. */
@@ -410,8 +430,7 @@ export async function prune(agent, {
   };
   const report = (extra) => {
     const ms = removable.reduce((n, s) => n + s.ms, 0);
-    const { reruns, spent, unpriced } = meter;
-    return { before, removable, needed, untested, trimmed, cheaper, saved: { ...saved, ms }, reruns, spent, unpriced, inputs: cases.length, ...(confirmed ? { confirmed } : {}), ...extra };
+    return { before, removable, needed, untested, trimmed, cheaper, saved: { ...saved, ms }, ...meter.totals(), inputs: cases.length, ...(confirmed ? { confirmed } : {}), ...extra };
   };
 
   const keys = [...new Set(cases.flatMap((c) => [...c.keys.keys()]))];

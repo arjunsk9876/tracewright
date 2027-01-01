@@ -112,7 +112,7 @@ npx tracewright audit check.js
 
 > **Reruns execute your tools.** Wrap anything that sends, pays, writes or deletes with `tool()` and list it in
 > `freeze`. Reruns also make real model calls: they stop after about $1, or what you set with `--max-cost`.
-> Models without a known price are not capped.
+> Models without a known price are not capped. If a tool ran for real, the command tells you which one and why.
 
 Record again after you change your agent. Without `freeze` you can skip the first `record`: `audit`, `prune`,
 `slim`, `facts` and `flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.

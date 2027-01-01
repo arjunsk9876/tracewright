@@ -32,7 +32,7 @@ go over by one rerun. If nothing was recorded yet, recording each input counts t
 **Before you trust it**
 
 - **Reruns execute your tools.** Put anything that sends, pays, writes or deletes in `freeze`, and wrap
-  it with `tool()`: code that is not traced cannot be frozen.
+  it with `tool()`: code that is not traced cannot be frozen. See [Tools that run for real](#tools-that-run-for-real).
 - **It is only as good as `pass` and `inputs`.** "Not needed" means your check still passed on these inputs.
 - **Trim savings are a ceiling.** Prune shows the part of each result that was enough, for each input. Other inputs
   will need other parts, so use it to make a tool return less (only matching lines, fewer fields), not as a fixed cut.
@@ -54,6 +54,33 @@ go over by one rerun. If nothing was recorded yet, recording each input counts t
 Options: `--models a,b`, `--tries n`, `--confirm n`, `--max-cost usd`, `--run id`, `--no-trim`, `--json`. In code:
 `prune(agent, { runs, pass, freeze, models, tries, confirm, maxCost })`. The agent is called with the `meta.input`
 you recorded: `trace(name, () => agent(input), { meta: { input } })`.
+
+## Tools that run for real
+
+While your agent is tested, its tools answer from the recording. When one can't, it runs for real, and the command
+says so at the end:
+
+```
+these tools ran for real, not from the recording:
+  search  6 times in 6 runs: called with something new
+    recorded  [{"query":"pro plan","at":1767225600000}]
+    now       [{"query":"pro plan","at":1767225612345}]
+    see one:  tracewright show r-...
+If one of them sends, saves or changes something, list it in freeze.
+```
+
+"Something new" can be a new question from the model, which is normal. A time or a random id in the input, as
+here, is not: it makes every rerun run the tool again, so leave it out of what you pass to `tool()`.
+
+A tool that is not wrapped with `tool()` always runs for real. You see "used without tool()" when the model asked for
+a tool and got an answer, but no step was recorded in between. That needs model calls made through `wrap(client)`.
+`record` says it right away. You also see it when your agent refused the call itself, and then it is fine.
+
+If a tool in `freeze` is not wrapped at all, the command stops with an error: before the first rerun when your
+recording shows it, or else after the first run that used it.
+
+`check` runs every tool for real on purpose, so it has no such list. With `--json` and in code, look for `realTools`
+and `unwrapped` in the report. They are left out when empty.
 
 ## Slim
 

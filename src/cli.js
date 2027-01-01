@@ -16,6 +16,7 @@ import { check, readBaseline, writeBaseline } from './check.js';
 import { init, unfinished } from './init.js';
 import { createServer } from './server.js';
 import { average } from './waste.js';
+import { unwrapped } from './real.js';
 
 const USAGE = `tracewright: local debugger for LLM agent runs
 
@@ -198,6 +199,8 @@ async function recordOne(dir, check, input, say) {
   const answer = await trace(check.name, (h) => ((id = h.id), check.agent(input)), { dir, meta: { input } });
   const label = input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input));
   say(`${id}  ${(await check.pass(answer, input)) ? 'pass' : 'FAIL'}  ${label}`);
+  const loose = unwrapped(loadRun(dir, id).spans);
+  if (loose.length) say(`  ${looseLine(loose)}`);
   return id;
 }
 
@@ -244,6 +247,32 @@ async function runsFor(dir, check, file, flags) {
 const spentLine = ({ reruns, spent, unpriced }) =>
   [`${reruns} reruns`, (spent > 0 || !unpriced) && `${usd(spent)} of model calls`, unpriced && `${unpriced} model call${unpriced > 1 ? 's' : ''} with no known price`]
     .filter(Boolean).join(', ');
+
+/** Two values on one line each, cut to the part where they start to differ. */
+function differing(a, b) {
+  const [x, y] = [a, b].map((v) => clean(JSON.stringify(v) ?? 'nothing'));
+  let at = 0;
+  while (at < x.length && x[at] === y[at]) at++;
+  const from = Math.max(0, at - 30);
+  return [x, y].map((v) => `${from ? '...' : ''}${v.slice(from, from + 100)}${v.length > from + 100 ? '...' : ''}`);
+}
+
+/** Tools that did not answer from the recording. Someone may not have meant them to run. */
+function printReal({ realTools = [], unwrapped: loose = [] }) {
+  if (realTools.length) console.log('\nthese tools ran for real, not from the recording:');
+  for (const t of realTools) {
+    console.log(`  ${clean(t.name)}  ${t.calls} time${t.calls > 1 ? 's' : ''} in ${t.runs} run${t.runs > 1 ? 's' : ''}: ${t.reason}`);
+    if (t.reason === 'called with something new') {
+      const [was, now] = differing(t.recorded, t.input);
+      console.log(`    recorded  ${was}\n    now       ${now}`);
+    }
+    console.log(`    see one:  tracewright show ${t.example}`);
+  }
+  if (realTools.length) console.log('If one of them sends, saves or changes something, list it in freeze.');
+  if (loose.length) console.log(`\n${looseLine(loose)}`);
+}
+
+const looseLine = (names) => `used without tool(), so tests probably run ${names.length > 1 ? 'them' : 'it'} for real: ${clean(names.join(', '))}`;
 
 /** What a step said: just the text of a model reply, or the whole result of anything else. */
 function said(v) {
@@ -306,6 +335,7 @@ async function runFlaky(dir, [file], flags) {
   }
   console.log(`\n${spentLine(report)}`);
   if (report.stopped) console.log(report.stopped);
+  printReal(report);
 }
 
 /** A file next to the check file, and how to print its path. */
@@ -354,6 +384,7 @@ async function runFacts(dir, [file], flags) {
   else if (ignored && !flags.fix) console.log(`to look for an instruction that helps:  tracewright facts ${file} --fix`);
   console.log(spentLine(report));
   if (report.stopped) console.log(`${report.stopped}, so not everything was tested`);
+  printReal(report);
 }
 
 const PLACES = { end: 'at the end of the prompt', system: 'in the system prompt' };
@@ -395,6 +426,7 @@ async function runSlim(dir, [file], flags) {
     if (after.tokens < before.tokens) console.log(`${Math.round((1 - after.tokens / before.tokens) * 100)}% fewer tokens`);
   }
   console.log(spentLine(report));
+  printReal(report);
   // Always said: an answer can pass without a tool that saves or sends something.
   const switchedOff = Object.entries(report.rules.tools).filter(([, r]) => r.off).map(([name]) => clean(name));
   if (report.ok && switchedOff.length) {
@@ -495,11 +527,18 @@ async function runAudit(dir, [file], flags) {
   const { runs, maxCost } = await runsFor(dir, mod, file, flags);
   const say = flags.json ? () => {} : console.log;
   const total = { reruns: 0, spent: 0, unpriced: 0 };
+  const real = new Map();
+  const loose = new Set();
   const shared = { runs, dir, times, pass: mod.pass, freeze: mod.freeze };
   const part = async (what, run, options = {}) => {
     say(what);
     const report = await run(mod.agent, { ...shared, ...options, maxCost: Math.max(0, maxCost - total.spent) });
     for (const key of Object.keys(total)) total[key] += report[key];
+    for (const t of report.realTools ?? []) {
+      const before = real.get(t.name);
+      real.set(t.name, before ? { ...before, calls: before.calls + t.calls, runs: before.runs + t.runs } : t);
+    }
+    for (const name of report.unwrapped ?? []) loose.add(name);
     return report;
   };
 
@@ -536,10 +575,11 @@ async function runAudit(dir, [file], flags) {
     if (ok) todo.push([`save those tokens${off.length ? `, without ${clean(off.join(', '))}` : ''}:`, `tracewright slim ${file}${off.length ? ' --off' : ''}`]);
   }
   const stopped = [reliable, used, smaller].find((r) => r?.stopped)?.stopped;
-  console.log(todo.length ? '\nwhat to do:' : stopped ? '' : '\nnothing to fix');
+  console.log(todo.length ? '\nwhat to do:' : stopped || real.size || loose.size ? '' : '\nnothing to fix');
   todo.forEach(([what, command], i) => console.log(`  ${i + 1}. ${what}${command ? `\n       ${command}` : ''}`));
   console.log(`\n${spentLine(total)}`);
   if (stopped) console.log(`${stopped}, so not everything was checked`);
+  printReal({ realTools: [...real.values()], unwrapped: [...loose] });
 }
 
 async function runPrune(dir, [file], flags) {
@@ -558,7 +598,10 @@ async function runPrune(dir, [file], flags) {
     },
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
-  if (report.reason) return console.log(report.reason);
+  if (report.reason) {
+    console.log(report.reason);
+    return printReal(report);
+  }
   const { before, removable, trimmed, cheaper, saved } = report;
   const amount = ({ tokens, cost }) => [
     tokens >= 1 && `${Math.round(tokens)} tok`,
@@ -584,6 +627,7 @@ async function runPrune(dir, [file], flags) {
     }
   }
   console.log(spentLine(report));
+  printReal(report);
   if (report.stopped) console.log(report.stopped);
   else if (trimmed.length || removable.some((x) => x.kind === 'tool')) console.log(`\nto cut tool results without changing your code:  tracewright slim ${file} --off`);
 }
@@ -606,9 +650,11 @@ async function runBlame(dir, [file, good, bad], flags) {
   if (!good || !bad) throw new Error('blame <check.js> <goodRun> <badRun>');
   const report = await blame(check.agent, { good, bad, dir, pass: check.pass, freeze: check.freeze, tries: Number(flags.tries) || 1 });
   for (const t of report.tried) console.log(`swap step ${t.seq} ${clean(t.name)}: ${t.fixes ? 'fixes it' : t.lucky ? 'passes, but so do later steps without it' : 'still broken'}`);
-  if (!report.culprit) return console.log(report.reason);
-  console.log('');
-  printCulprit(report.culprit);
+  if (report.culprit) {
+    console.log('');
+    printCulprit(report.culprit);
+  } else console.log(report.reason);
+  printReal(report);
 }
 
 function search(dir, text) {

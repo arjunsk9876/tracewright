@@ -105,10 +105,7 @@ export async function slim(agent, {
     return { base, attempt: rerunner(agent, base, { pass, dir, tries: 1, freeze, label: 'slim', meter }) };
   });
   const rules = { tools: {} };
-  const report = (extra) => {
-    const { reruns, spent, unpriced } = meter;
-    return { ok: false, rules, inputs: cases.length, reruns, spent, unpriced, ...extra };
-  };
+  const report = (extra) => ({ ok: false, rules, inputs: cases.length, ...meter.totals(), ...extra });
 
   /** Pass count and average use per run, over every input. */
   const measure = async (using) => {

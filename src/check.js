@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { trace } from './index.js';
 import { apiError, createMeter, LIMITS, LimitReached, ModelFailed } from './blame.js';
+import { guardFrozen } from './real.js';
 import { compareRates } from './history.js';
 import { defaultDir, loadRun } from './store.js';
 import { average, useOf, usesMore } from './waste.js';
@@ -46,6 +47,7 @@ export async function check(agent, {
 
   const sample = async (input, n) => {
     const recording = freeze.length ? recordings.get(keyOf(input)) : undefined;
+    if (recording) guardFrozen(loadRun(dir, recording).spans, freeze);
     const out = { passed: 0, total: 0, failed: [] };
     const runs = [];
     while (out.total < n) {
@@ -64,6 +66,7 @@ export async function check(agent, {
       const { spans } = loadRun(dir, id);
       runs.push({ id, spans });
       meter.add(spans);
+      guardFrozen(spans, freeze);
       const error = ok ? undefined : apiError(spans);
       if (error) throw new ModelFailed(`a model call failed: ${error}`);
       out.total++;
@@ -104,6 +107,5 @@ export async function check(agent, {
   if (overall) overall.change = compareRates(overall.before, overall.now);
 
   const worse = results.some((r) => r.change === 'worse') || overall?.change === 'worse';
-  const { reruns, spent, unpriced } = meter;
-  return { worse, inputs: results, ...(overall ? { overall } : {}), reruns, spent, unpriced, ...(stopped ? { stopped } : {}) };
+  return { worse, inputs: results, ...(overall ? { overall } : {}), ...meter.totals(), ...(stopped ? { stopped } : {}) };
 }
