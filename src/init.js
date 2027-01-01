@@ -84,6 +84,19 @@ export async function agent(question) {
   return reply.choices[0].message.content;
 }
 `,
+  ...Object.fromEntries([['@ai-sdk/openai', 'createOpenAI', 'openai'], ['@ai-sdk/anthropic', 'createAnthropic', 'anthropic']].map(([name, create, provider]) => [name, `import { ${create} } from '${name}';
+import { generateText } from 'ai';
+import { recordFetch, tool } from 'tracewright';
+
+const ${provider} = ${create}({ fetch: recordFetch() });
+const lookUp = tool('look_up', async (question) => '${TODO} what your tool finds');
+
+export async function agent(question) {
+  const found = await lookUp(question);
+  const { text } = await generateText({ model: ${provider}('${TODO} a model'), prompt: \`\${question}\\n\\n\${found}\` });
+  return text;
+}
+`])),
 };
 
 function readPackage(from) {
@@ -94,13 +107,21 @@ function readPackage(from) {
   }
 }
 
-/** Calls in the agent's file that are not recorded yet: [{ line, code }]. */
-const unwrapped = (source) => source.split('\n').flatMap((code, i) =>
-  (/\bnew (?:Anthropic|OpenAI)\w*\s*\(/.test(code) && !/wrap\(/.test(code) && !/^\s*(?:\/\/|\*)/.test(code) ? [{ line: i + 1, code: code.trim() }] : []));
+const AI_SDK = /(?:\bfrom\s*|\brequire\(\s*)['"](?:ai|@ai-sdk\/[\w-]+)['"]/;
+
+/** Places in the agent's file where model calls are not recorded yet: [{ line, code }]. */
+function unwrapped(source, aiSdk) {
+  const at = (found) => source.split('\n').flatMap((code, i) => (found(code) && !/^\s*(?:\/\/|\*)/.test(code) ? [{ line: i + 1, code: code.trim() }] : []));
+  const clients = at((code) => /\bnew (?:Anthropic|OpenAI)\w*\s*\(/.test(code) && !/wrap\(|recordFetch\(/.test(code));
+  if (!aiSdk || /\brecordFetch\(/.test(source)) return clients;
+  const made = at((code) => /(?<!function )\bcreate[A-Z]\w*\(/.test(code));
+  // Without a provider of its own, the file uses a ready-made one, and that one has no fetch of ours.
+  return [...clients, ...(made.length ? made : at((code) => /['"]@ai-sdk\/[\w-]+['"]/.test(code)))];
+}
 
 /**
  * Writes a check file in `cwd`, for the agent in `agentFile` or with a small agent to fill in. Never overwrites.
- * Returns { file, agent?, others?, unwrapped?, commonjs?, recorded? }.
+ * Returns { file, agent?, others?, unwrapped?, commonjs?, aiSdk?, recorded? }. `aiSdk` means the file uses the Vercel AI SDK.
  */
 export function init({ cwd = process.cwd(), agentFile } = {}) {
   const pkg = readPackage(cwd);
@@ -113,7 +134,7 @@ export function init({ cwd = process.cwd(), agentFile } = {}) {
   if (!agentFile) {
     const installed = { ...pkg.dependencies, ...pkg.devDependencies };
     const sdk = Object.keys(OWN).find((name) => installed[name]);
-    if (!sdk) throw new Error('which file has your agent?  tracewright init <agent.js>\n(with @anthropic-ai/sdk or openai in package.json, plain "init" writes a small agent to start from)');
+    if (!sdk) throw new Error('which file has your agent?  tracewright init <agent.js>\n(with @anthropic-ai/sdk, openai, @ai-sdk/openai or @ai-sdk/anthropic in package.json, plain "init" writes a small agent to start from)');
     write(`${OWN[sdk]}\n${EXPECTED}${FREEZE}`);
     return { file };
   }
@@ -133,5 +154,6 @@ export function init({ cwd = process.cwd(), agentFile } = {}) {
 export const agent = (question) => run(question);
 
 ${EXPECTED}${FREEZE}`);
-  return { file, agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source), commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]tracewright['"]/.test(withoutComments(source)) };
+  const aiSdk = AI_SDK.test(withoutComments(source));
+  return { file, agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source, aiSdk), aiSdk, commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]tracewright['"]/.test(withoutComments(source)) };
 }

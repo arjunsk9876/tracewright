@@ -6,7 +6,8 @@ The details behind the [README](../README.md).
 
 `tracewright init <agent.js>` writes `check.js` (`check.mjs` in a CommonJS project) in the current folder, and never
 overwrites one. If your file exports several things it prefers names like `agent`, `run` and `ask`, and tells you the others.
-Without a file, and with `@anthropic-ai/sdk` or `openai` in your `package.json`, it writes a small agent to start from.
+Without a file, and with `@anthropic-ai/sdk`, `openai`, `@ai-sdk/openai` or `@ai-sdk/anthropic` in your `package.json`, it
+writes a small agent to start from. If your file uses the Vercel AI SDK, its advice is for that library.
 Other commands refuse the file while a question still says TODO, so nothing is spent on placeholders.
 
 ## Audit
@@ -272,10 +273,13 @@ OpenAI sends no token count for a chat stream unless you set `stream_options: { 
 `createOpenAI({ fetch: recordFetch() })`. Pass your own as `recordFetch(myFetch)`. It records requests whose path ends in
 `/messages`, `/chat/completions` or `/responses`, which many providers and local servers use too, and lets every other request
 through. Only the request body is stored, never the headers with your key. Calls are not recorded twice if you also use `wrap`.
+Not recorded: Google's own API and the Vercel AI Gateway (`model: 'openai/...'` as plain text), which use other paths.
+`record` tells you when it saw no model call at all.
+
 Prefer `wrap` for the official Anthropic SDK: `recordFetch` leaves its message threads on, so a recorded request can hold only the
 newest messages.
 
-Checked against `@anthropic-ai/sdk` 1.25.0 and `openai` 7.83.0, each with a local stand-in for the API.
+Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, each with a local stand-in for the API.
 
 ## Instrument your agent
 

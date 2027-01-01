@@ -63,16 +63,37 @@ test('init points at clients that are not recorded yet', () => {
   });
 });
 
+test('init knows the Vercel AI SDK, where the client is a provider', () => {
+  const agent = 'export const agent = async (q) => q;';
+  const shown = (source) => {
+    let out;
+    project({ 'package.json': { type: 'module' }, 'bot.js': `${source}\n${agent}` }, (run) => (out = run('init', 'bot.js').stdout));
+    return out;
+  };
+  const made = shown("import { createOpenAI } from '@ai-sdk/openai';\nconst openai = createOpenAI({});");
+  assert.match(made, /bot\.js:2  const openai = createOpenAI\(\{\}\);\n/);
+  assert.match(made, /import \{ recordFetch, tool as record \} from 'tracewright'/);
+  assert.doesNotMatch(made, /wrap\(/);
+  assert.match(shown("import { openai } from '@ai-sdk/openai';"), /bot\.js:1  import \{ openai \}/);
+  assert.doesNotMatch(shown("import { createOpenAI } from '@ai-sdk/openai';\nimport { recordFetch } from 'tracewright';\nconst openai = createOpenAI({ fetch: recordFetch() });"), /let tracewright see/);
+});
+
+test('record says so when it saw no model call', () => {
+  project({ 'package.json': { type: 'module' }, 'check.js': "export const inputs = ['q'];\nexport const agent = async () => 'x';\nexport const pass = () => true;" }, (run) => {
+    assert.match(run('record', 'check.js').stdout, /pass  q\n  no model call was recorded/);
+  });
+});
+
 test('init without a file needs an SDK, and starts from that one', () => {
   project({ 'package.json': { type: 'module' } }, (run, dir) => {
     assert.match(run('init').stderr, /which file has your agent/);
     assert.match(run('init', 'nope.js').stderr, /no such file/);
     assert.ok(!readdirSync(dir).some((f) => f.startsWith('check')));
   });
-  for (const [sdk, call] of [['@anthropic-ai/sdk', 'new Anthropic()'], ['openai', 'new OpenAI()']]) {
+  for (const [sdk, call] of [['@anthropic-ai/sdk', 'new Anthropic()'], ['openai', 'new OpenAI()'], ['@ai-sdk/openai'], ['@ai-sdk/anthropic']]) {
     project({ 'package.json': { type: 'module', dependencies: { [sdk]: '*' } } }, (run, dir) => {
       assert.match(run('init').stdout, /^wrote check\.js\n/);
-      assert.ok(readFileSync(join(dir, 'check.js'), 'utf8').includes(`wrap(${call})`));
+      assert.ok(readFileSync(join(dir, 'check.js'), 'utf8').includes(call ? `wrap(${call})` : '({ fetch: recordFetch() })'));
       assert.equal(spawnSync(process.execPath, ['--check', join(dir, 'check.js')]).status, 0);
     });
   }

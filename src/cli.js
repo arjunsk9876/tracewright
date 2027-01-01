@@ -199,7 +199,9 @@ async function recordOne(dir, check, input, say) {
   const answer = await trace(check.name, (h) => ((id = h.id), check.agent(input)), { dir, meta: { input } });
   const label = input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input));
   say(`${id}  ${(await check.pass(answer, input)) ? 'pass' : 'FAIL'}  ${label}`);
-  const loose = unwrapped(loadRun(dir, id).spans);
+  const { spans } = loadRun(dir, id);
+  if (!spans.some((s) => s.kind === 'llm')) say('  no model call was recorded. Is your client inside wrap(), or made with recordFetch()?');
+  const loose = unwrapped(spans);
   if (loose.length) say(`  ${looseLine(loose)}`);
   return id;
 }
@@ -501,16 +503,20 @@ function printEnough(s) {
 }
 
 function runInit([agentFile]) {
-  const { file, agent, others, unwrapped, commonjs, recorded } = init({ agentFile });
+  const { file, agent, others, unwrapped: notRecorded, aiSdk, commonjs, recorded } = init({ agentFile });
   console.log(`wrote ${file}${agent ? `, using ${agent === 'default' ? 'the default export' : `${clean(agent)}()`} from ${clean(agentFile)}` : ''}`);
   if (others?.length) console.log(`  it also exports ${clean(others.join(', '))}: if one of those is your agent, change the first line`);
   const steps = [];
-  if (unwrapped?.length || (agent && !recorded)) {
-    const where = unwrapped.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
+  if (notRecorded?.length || (agent && !recorded)) {
+    const where = notRecorded.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
+    const load = (names) => (commonjs ? `const { ${names.replace(' as ', ': ')} } = require('tracewright');` : `import { ${names} } from 'tracewright';`);
     steps.push(`in ${clean(agentFile)}, let tracewright see your model calls and tools:${where}
-       ${commonjs ? "const { tool, wrap } = require('tracewright');" : "import { tool, wrap } from 'tracewright';"}
+${aiSdk ? `       ${load('recordFetch, tool as record')}
+       const openai = createOpenAI({ fetch: recordFetch() });   // or createAnthropic, and so on
+       execute: record('search', async (input) => ...)          // in each tool`
+      : `       ${load('tool, wrap')}
        const client = wrap(...);                         // put your client inside
-       const search = tool('search', async (query) => ...);   // and each tool`);
+       const search = tool('search', async (query) => ...);   // and each tool`}`);
   }
   steps.push(`fill in the TODOs in ${file}, and list tools that send or save something in freeze`);
   steps.push(`tracewright record ${file}\n       runs your agent for real, once per question`);
