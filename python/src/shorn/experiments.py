@@ -11,6 +11,7 @@ import re
 
 from .clients import MODEL_CALLS
 from .engine import replayable, trace
+from .plain import dumps, to_plain
 from .store import default_dir, must_load
 from .usage import cost_of, own_prices, total_tokens
 from .watch import Watch, guard_frozen
@@ -52,7 +53,7 @@ class Meter:
             raise LimitReached(f"stopped after {self.max_reruns} reruns")
         self.reruns += 1
 
-    def add(self, run_id, spans, base):
+    def add(self, run_id, spans, base=None):
         for s in spans:
             if s["kind"] != "llm" or s.get("replayed") or s.get("overridden"):
                 continue
@@ -60,7 +61,8 @@ class Meter:
                 self.spent += s["cost"]
             elif s.get("status") != "error":
                 self.unpriced += 1
-        self.watch.add(run_id, spans, base)
+        if base:  # without a recording, tools are meant to run
+            self.watch.add(run_id, spans, base)
 
     def totals(self):
         return {"reruns": self.reruns, "spent": self.spent, "unpriced": self.unpriced, **self.watch.report()}
@@ -168,6 +170,18 @@ def _used(spans):
     return sum(total_tokens(s.get("usage") or s.get("cachedUsage")) for s in spans)
 
 
+def _use(reruns):
+    """What [(run id, spans)] used: tokens per run if any were reported, and how many runs repeated a tool call."""
+    out, tokens = {}, [_used(spans) for _, spans in reruns]
+    if any(tokens):
+        out["tokens"] = tokens
+    wasteful = [(r, [s["name"] for s in spans if is_repeat(spans, s)]) for r, spans in reruns]
+    wasteful = [(r, names) for r, names in wasteful if names]
+    if wasteful:
+        out["repeats"] = {"runs": len(wasteful), "tools": list(dict.fromkeys(n for _, names in wasteful for n in names)), "example": wasteful[0][0]}
+    return out
+
+
 def flaky(agent, *, runs, passes, dir=None, times=5, freeze=(), max_cost=MAX_COST, max_reruns=MAX_RERUNS, on_run=None):
     """How often does the agent pass? Models are asked again, tools answer from the recording."""
     folder, meter = str(dir or default_dir()), Meter(max_cost, max_reruns)
@@ -185,14 +199,7 @@ def flaky(agent, *, runs, passes, dir=None, times=5, freeze=(), max_cost=MAX_COS
             Rerunner(agent, base, passes=passes, folder=folder, tries=1, freeze=freeze, label="flaky", meter=meter).sample(times, on_run=note)
         except LimitReached as err:
             stopped = str(err)
-        reruns = [(r, must_load(folder, r)["spans"]) for r in result["passed"] + result["failed"]]
-        tokens = [_used(spans) for _, spans in reruns]
-        if any(tokens):
-            result["tokens"] = tokens
-        wasteful = [(r, [s["name"] for s in spans if is_repeat(spans, s)]) for r, spans in reruns]
-        wasteful = [(r, names) for r, names in wasteful if names]
-        if wasteful:
-            result["repeats"] = {"runs": len(wasteful), "tools": list(dict.fromkeys(n for _, names in wasteful for n in names)), "example": wasteful[0][0]}
+        result.update(_use([(r, must_load(folder, r)["spans"]) for r in result["passed"] + result["failed"]]))
         if stopped:
             break
     return {"inputs": inputs, **meter.totals(), **({"stopped": stopped} if stopped else {})}
@@ -519,3 +526,80 @@ def compare_rates(before, after, level=0.05):
     if ways / math.comb(low["total"] + high["total"], passes) > level:
         return "unclear"
     return "better" if gap > 0 else "worse"
+
+
+def input_key(value):
+    return dumps(to_plain(value)[0])
+
+
+def uses_more(before, tokens):
+    """Clearly more than before: a fifth more on average, and not because of one or two long runs."""
+    return sum(tokens) / len(tokens) >= before * 1.2 and sum(t > before for t in tokens) >= len(tokens) * 0.75
+
+
+def check(agent, *, passes, inputs=(None,), baseline=(), times=5, name="check", dir=None, freeze=(), recordings=None,
+          max_cost=MAX_COST, max_reruns=MAX_RERUNS, on_run=None):
+    """
+    Did the agent get worse than `baseline`, a list of {"input", "passed", "total", "tokens"}? Everything runs for real,
+    tools too, because any part may have changed. Only `freeze` tools do not run: they answer from `recordings`
+    (input_key(input) -> run id), or with None.
+
+    A few runs can go badly by luck, so an input that drops is run again, twice as many times, and judged on those
+    runs alone. Only a drop too big to be luck fails without that.
+    """
+    folder, meter = str(dir or default_dir()), Meter(max_cost, max_reruns)
+    saved = {input_key(r["input"]): r for r in baseline or ()}
+
+    def sample(value, n):
+        recording = (recordings or {}).get(input_key(value)) if freeze else None
+        if recording:
+            guard_frozen(must_load(folder, recording)["spans"], freeze)
+        failed, runs = [], []
+        while len(runs) < n:
+            meter.start()
+            run = trace(name, dir=folder, meta={"input": value, "check": True}, _freeze=freeze, _threads=True,
+                        **({"replay": recording, "from_step": 0} if recording else {}))
+            ok = False
+            try:
+                with run:
+                    answer = call(agent, copy.deepcopy(value))
+                ok = bool(call(passes, answer, value))
+            except Exception:
+                pass  # a crash is a failed run
+            spans = must_load(folder, run.id)["spans"]
+            meter.add(run.id, spans)
+            guard_frozen(spans, freeze)
+            if not ok and (error := api_error(spans)):
+                raise LimitReached(f"a model call failed: {error}")
+            runs.append((run.id, spans))
+            if not ok:
+                failed.append(run.id)
+            if on_run:
+                on_run(ok, run.id)
+        return {"passed": n - len(failed), "total": n, "failed": failed, **_use(runs)}
+
+    results, stopped = [], None
+    try:
+        for value in inputs:
+            before = saved.get(input_key(value))
+            now = sample(value, times)
+            change = compare_rates(before, now) if before else "new"
+            if before and now["passed"] / now["total"] < before["passed"] / before["total"] and compare_rates(before, now, 0.05 / len(inputs)) != "worse":
+                now = sample(value, times * 2)
+                change = compare_rates(before, now)
+            result = {"input": to_plain(value)[0], **now, "change": change}
+            if before:
+                result["before"] = {k: before[k] for k in ("passed", "total", "tokens") if k in before}
+                if before.get("tokens") and now.get("tokens") and uses_more(before["tokens"], now["tokens"]):
+                    result["moreTokens"] = True
+            results.append(result)
+    except LimitReached as err:
+        stopped = str(err)
+
+    report = {"worse": any(r["change"] == "worse" for r in results), "inputs": results}
+    # Small drops spread over many inputs can add up to a real one.
+    if known := [r for r in results if "before" in r]:
+        before, now = ({k: sum(r[k] for r in rates) for k in ("passed", "total")} for rates in ([r["before"] for r in known], known))
+        report["overall"] = {"before": before, "now": now, "change": compare_rates(before, now)}
+        report["worse"] |= report["overall"]["change"] == "worse"
+    return {**report, **meter.totals(), **({"stopped": stopped} if stopped else {})}

@@ -10,6 +10,7 @@ dependencies, no telemetry. Needs Python 3.10 or newer.
 | --- | --- |
 | Which steps can I cut? | `prune` |
 | Does it only work sometimes? Did my fix help? | `flaky` |
+| Did my change make it worse? | `check` |
 | What happened in this run? | `show` |
 
 ## Use it on your agent
@@ -67,6 +68,38 @@ shorn flaky check.py
 
 To try it without an API key, run `shorn prune examples/agent.py` in a clone of this folder. The model in it is fake.
 
+## Stop a worse agent from being merged
+
+```bash
+shorn check check.py
+```
+
+The first run saves how often each input passes to `check.baseline.json`. Commit that file. Later runs compare with it, and exit with 1
+if the agent got worse, or 2 if that could not be told (no baseline in CI, a failed model call, the spending limit). `--save` accepts the
+current results as the new baseline.
+
+Everything runs for real here, tools too, except those in `freeze`. An input that passes less often is run again before it counts, so one
+unlucky run does not fail the check. With 5 runs per input it catches big drops: use a higher `--times` for small ones.
+
+```yaml
+# .github/workflows/check.yml
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install anthropic "git+https://github.com/arjunsk9876/shorn#subdirectory=python"
+      - run: shorn check check.py --max-cost 0.50
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+Frozen tools answer from your latest recording, or with `None` without one. A CI machine has no recordings, so if your agent needs those
+answers, save the baseline without them too: `shorn check check.py --save --dir "$(mktemp -d)"`.
+
 ## Good to know
 
 - **Tools should return plain data:** dicts with text keys, lists, strings, numbers. A recording can't give back a dataclass or another
@@ -84,7 +117,7 @@ To try it without an API key, run `shorn prune examples/agent.py` in a clone of 
 ## Status
 
 Early. Tested with the `anthropic` (2.25.0 and 0.125.0) and `openai` (3.77.0 and 1.109.1) packages against a local stand-in for their
-APIs, not yet with real replies. Only in the JavaScript version so far: `audit`, `slim`, `facts`, `check`, `blame` and the viewer. Bedrock, Vertex and Google's
+APIs, not yet with real replies. Only in the JavaScript version so far: `audit`, `slim`, `facts`, `blame` and the viewer. Bedrock, Vertex and Google's
 Gemini are not recorded.
 
 MIT license.

@@ -2,14 +2,16 @@
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from . import __version__
 from .engine import trace
-from .experiments import MAX_COST, call, compare_rates, flaky, prune
+from .experiments import MAX_COST, call, check, compare_rates, flaky, input_key, prune
 from .store import default_dir, must_load, own_runs, spent_by
 from .usage import total_tokens
 from .watch import unwrapped
@@ -70,15 +72,20 @@ def record_one(folder, check, value, say):
     return recorded
 
 
+def recordings_of(folder, check):
+    """The latest good recording of each input: input_key(input) -> run id."""
+    latest = {}
+    for r in own_runs(folder):
+        if r["name"] == check.name and r["status"] == "ok":
+            latest.setdefault(input_key(r["meta"].get("input")), r["id"])
+    return latest
+
+
 def runs_for(folder, check, args):
     """The runs to work on, and what may still be spent on them. Records each input once if nothing is recorded yet."""
     if args.run:
         return args.run, args.max_cost
-    latest = {}
-    for r in own_runs(folder):
-        if r["name"] == check.name and r["status"] == "ok":
-            latest.setdefault(json.dumps(r["meta"].get("input")), r["id"])
-    if latest:
+    if latest := recordings_of(folder, check):
         return list(latest.values()), args.max_cost
     # Recording runs every tool for real, so never do that unasked when some of them must not run.
     if check.freeze:
@@ -142,6 +149,15 @@ def run_record(args, folder):
         record_one(folder, check, value, print)
 
 
+def print_use(r, total, indent):
+    if tokens := r.get("tokens"):
+        now, before = sum(tokens) / len(tokens), (r.get("before") or {}).get("tokens")
+        print(f"{indent}{now:.0f} tok per run{f', was {before}' if before else ''}{f': {(now / before - 1) * 100:.0f}% MORE' if r.get('moreTokens') else ''}")
+    if repeats := r.get("repeats"):
+        print(f"{indent}{repeats['runs']} of {total} runs repeated a tool call and got the same result: {clean(', '.join(repeats['tools']))}")
+        print(f"{indent}  see one:  shorn show {repeats['example']}")
+
+
 def run_flaky(args, folder):
     check = Check(args.file)
     runs, max_cost = runs_for(folder, check, args)
@@ -169,17 +185,83 @@ def run_flaky(args, folder):
         print(f"{len(r['passed'])} of {total} passed  {label(r['input'])}")
         if before := r.get("before"):
             print(f"  last time {before['passed']} of {before['total']}: {CHANGES[before['change']]}")
-        if r.get("tokens"):
-            print(f"  {sum(r['tokens']) / len(r['tokens']):.0f} tok per run")
-        if repeats := r.get("repeats"):
-            print(f"  {repeats['runs']} of {total} runs repeated a tool call and got the same result: {clean(', '.join(repeats['tools']))}")
-            print(f"    see one:  shorn show {repeats['example']}")
+        print_use(r, total, "  ")
         if r["failed"]:
             print(f"  see a failure:  shorn show {r['failed'][0]}")
     print(f"\n{spent_line(report)}")
     if report.get("stopped"):
         print(report["stopped"])
     print_real(report)
+
+
+def read_baseline(file):
+    """Results saved earlier, or None if there is no such file."""
+    if not file.exists():
+        return None
+
+    def valid(r):
+        return 0 <= r["passed"] <= r["total"] and r["total"] > 0 and r.get("tokens", 1) > 0 and "input" in r
+    try:
+        rates = json.loads(file.read_text(encoding="utf-8"))["inputs"]
+        if all(valid(r) for r in rates):
+            return rates
+    except (ValueError, KeyError, TypeError):
+        pass
+    # Carrying on without a baseline would let a worse agent through.
+    raise ValueError(f"{file} is damaged: restore it, or delete it and run check again")
+
+
+def run_check(args, folder):
+    """Exit codes: 0 fine, 1 the agent got worse, 2 could not tell."""
+    mod = Check(args.file)
+    file = Path(args.file).resolve().with_suffix(".baseline.json")
+    shown = file.relative_to(Path.cwd()) if file.is_relative_to(Path.cwd()) else file
+    baseline = None if args.save else read_baseline(file)
+    known = {input_key(r["input"]) for r in baseline or ()}
+    # A build that quietly made its own baseline would always pass.
+    if os.environ.get("CI") and not args.save and any(input_key(i) not in known for i in mod.inputs):
+        raise ValueError(f"{f'no baseline at {shown}' if baseline is None else f'{shown} is missing some inputs'}: run  shorn check {args.file}  on your machine and commit that file")
+    recordings = recordings_of(folder, mod)
+    if mod.freeze and any(input_key(i) not in recordings for i in mod.inputs):
+        print(f"note: no recording for some inputs, so there frozen tools ({', '.join(mod.freeze)}) return None", file=sys.stderr)
+    report = check(mod.agent, passes=mod.passes, inputs=mod.inputs, baseline=baseline, times=args.times, name=mod.name, dir=folder, freeze=mod.freeze,
+                   recordings=recordings, max_cost=args.max_cost, on_run=None if args.json else lambda ok, run: print(f"  {'pass' if ok else 'FAIL'}  {run}", flush=True))
+    fresh, stopped = [r for r in report["inputs"] if r["change"] == "new"], report.get("stopped")
+    save = fresh and not stopped
+    if save:
+        rates = [{k: r[k] for k in ("input", "passed", "total")} | ({"tokens": round(sum(r["tokens"]) / len(r["tokens"]))} if r.get("tokens") else {}) for r in fresh]
+        file.write_text(json.dumps({"inputs": [*(baseline or []), *rates]}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    code = 1 if report["worse"] else 2 if stopped else 0
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return code
+    print()
+    for r in report["inputs"]:
+        before, change = r.get("before"), r["change"]
+        was = f", was {before['passed']} of {before['total']}" if before else ""
+        print(f"{'WORSE' if change == 'worse' else 'new  ' if change == 'new' else 'ok   '}  {r['passed']} of {r['total']} passed{was}  {label(r['input'])}".rstrip())
+        if change == "unclear" and r["passed"] / r["total"] < before["passed"] / before["total"]:
+            print("       lower, but could be luck")
+        if change == "new" and not r["passed"]:
+            print("       never passes, so check cannot notice it getting worse")
+        print_use(r, r["total"], "       ")
+        if r["failed"]:
+            print(f"       see a failure:  shorn show {r['failed'][0]}")
+    overall = report.get("overall") or {}
+    if overall.get("change") == "worse" and not any(r["change"] == "worse" for r in report["inputs"]):
+        now, before = overall["now"], overall["before"]
+        print(f"WORSE  {now['passed']} of {now['total']} passed over all inputs, was {before['passed']} of {before['total']}")
+    print(f"\n{spent_line(report)}")
+    if stopped:
+        print(f"{stopped}, so not every input was checked")
+    if save:
+        print(f"saved to {shown}: commit it, later checks compare with it")
+    if report["worse"]:
+        print("the agent got worse. If you meant that, accept it with --save")
+    elif not save and not stopped:
+        print("not worse" + (", in fact better: --save makes this the new baseline" if overall.get("change") == "better" else "")
+              + (", but it uses more tokens" if any(r.get("moreTokens") for r in report["inputs"]) else ""))
+    return code
 
 
 def describe(s):
@@ -313,10 +395,11 @@ def main(argv=None):
         p.add_argument("--dir", help="where runs are kept (default: ./.shorn, or SHORN_DIR)")
         return p
 
-    def experiment(name, run, text):
+    def experiment(name, run, text, recorded=True):
         p = command(name, run, text)
         p.add_argument("file", help="your check file")
-        p.add_argument("--run", action="append", metavar="ID", help="only this recorded run (can be repeated)")
+        if recorded:
+            p.add_argument("--run", action="append", metavar="ID", help="only this recorded run (can be repeated)")
         p.add_argument("--max-cost", type=dollars, default=MAX_COST, metavar="USD", help="stop spending here (default 1)")
         p.add_argument("--json", action="store_true", help="print the full report")
         return p
@@ -331,14 +414,21 @@ def main(argv=None):
     p.add_argument("--no-trim", action="store_true", help="skip trimming big results")
     p = experiment("flaky", run_flaky, "how often does it pass?")
     p.add_argument("--times", type=whole(1), default=5, metavar="N", help="runs per input (default 5)")
+    p = experiment("check", run_check, "did it get worse? exits 1 if so", recorded=False)
+    p.add_argument("--save", action="store_true", help="make these results the new baseline")
+    p.add_argument("--times", type=whole(1), default=5, metavar="N", help="runs per input (default 5)")
     p = command("show", run_show, "the steps of a run")
     p.add_argument("id", nargs="?", help="default: the latest recording")
     p.add_argument("--step", type=whole(0), metavar="N", help="what went into this step, and what came out")
 
     args = parser.parse_args(argv)
     try:
-        args.go(args, str(Path(args.dir or default_dir()).resolve()))
+        sys.exit(args.go(args, str(Path(args.dir or default_dir()).resolve())))
     except KeyboardInterrupt:
         sys.exit(130)
-    except ValueError as err:
-        sys.exit(f"shorn: {err}")
+    except Exception as err:
+        if isinstance(err, ValueError):
+            print(f"shorn: {err}", file=sys.stderr)
+        else:
+            traceback.print_exc()
+        sys.exit(2 if args.command == "check" else 1)  # for check, 1 means "got worse"

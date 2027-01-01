@@ -7,11 +7,12 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ["SHORN_CONFIG"] = str(Path(__file__).parent / "no-config.json")
-from shorn import flaky, llm, prune, step, tool, trace
+from shorn import check, flaky, llm, prune, step, tool, trace
 from shorn.experiments import compare_rates, silent
 from shorn.store import load_run
 
@@ -220,6 +221,64 @@ class Experiments(Base):
         self.assertEqual(found, ["same", "unclear", "better", "worse"])
 
 
+class Checking(Base):
+    """An agent that is right or wrong in this order, and then stays as it was last."""
+
+    def check(self, script, inputs=("q",), **options):
+        script = list(script)
+        baseline = [{"input": i, "passed": 5, "total": 5} for i in inputs]
+        return check(lambda _: script.pop(0) if len(script) > 1 else script[0], inputs=inputs, passes=lambda answer, _: answer, baseline=baseline, dir=self.dir, **options)
+
+    def test_a_broken_agent_fails_right_away(self):
+        report = self.check([False])
+        self.assertEqual([report["worse"], report["inputs"][0]["change"], report["reruns"]], [True, "worse", 5])
+
+    def test_one_unlucky_run_is_tried_again(self):
+        report = self.check([False, True])
+        self.assertEqual([report["worse"], report["inputs"][0]["passed"], report["reruns"]], [False, 10, 15])
+
+    def test_a_drop_that_holds_up_when_tried_again_fails(self):
+        report = self.check([True, True, False, False, False, True, True, False])
+        self.assertEqual([report["worse"], report["inputs"][0]["passed"], report["inputs"][0]["total"]], [True, 2, 10])
+
+    def test_small_drops_on_many_inputs_add_up(self):
+        report = self.check([n % 5 != 0 for n in range(121)], inputs=range(8))
+        self.assertEqual({r["change"] for r in report["inputs"]}, {"unclear"})
+        self.assertEqual([report["overall"]["change"], report["worse"]], ["worse", True])
+
+    def test_tools_run_for_real_except_frozen_ones(self):
+        ran, sent = [], []
+        read = tool("read", lambda: ran.append("read") or True)
+        send = tool("send", lambda: ran.append("send") or "sent")
+
+        def agent(_):
+            sent.append(send())
+            return read()
+        run, _, _ = self.record(lambda: agent("q"), meta={"input": "q"})
+        options = {"inputs": ["q"], "passes": lambda answer, _: answer, "times": 2, "freeze": ["send"], "dir": self.dir}
+        check(agent, recordings={'"q"': run}, **options)
+        self.assertEqual([ran.count("read"), ran.count("send"), sent], [3, 1, ["sent"] * 3])
+        check(agent, **options)
+        self.assertEqual([ran.count("send"), sent[-1]], [1, None], "still not run without a recording")
+
+    def test_a_failed_model_call_or_the_limit_is_not_a_worse_agent(self):
+        @llm
+        def ask():
+            raise RuntimeError("429 rate limited")
+        report = check(lambda _: ask(), inputs=["q"], passes=lambda *_: True, baseline=[{"input": "q", "passed": 5, "total": 5}], dir=self.dir)
+        self.assertIn("429", report["stopped"])
+        self.assertFalse(report["worse"])
+        report = self.check([True], inputs=("a", "b"), max_reruns=7)
+        self.assertEqual([report["stopped"], len(report["inputs"])], ["stopped after 7 reruns", 1])
+
+    def test_using_more_tokens_is_reported_but_not_worse(self):
+        fake = tool("big", lambda: True)
+        baseline = [{"input": "q", "passed": 5, "total": 5, "tokens": 100}]
+        with unittest.mock.patch("shorn.experiments._used", return_value=130):
+            report = check(lambda _: fake(), inputs=["q"], passes=lambda answer, _: answer, baseline=baseline, dir=self.dir)
+        self.assertEqual([report["worse"], report["inputs"][0]["moreTokens"]], [False, True])
+
+
 class Command(Base):
     def run_it(self, *args, ok=True):
         done = subprocess.run([sys.executable, "-m", "shorn", *args, "--dir", self.dir], capture_output=True, text=True, encoding="utf-8",
@@ -244,6 +303,50 @@ class Command(Base):
         env = {k: v for k, v in os.environ.items() if k != "SHORN_DIR"}
         show = subprocess.run([sys.executable, "-m", "shorn", "show"], cwd=self.dir, capture_output=True, text=True, env={**env, "PYTHONPATH": str(ROOT / "src")})
         self.assertTrue(show.stdout.startswith("old "), show.stderr)
+
+    def test_check_baseline_exit_codes_and_ci(self):
+        file, saved = Path(self.dir) / "mine.py", Path(self.dir) / "mine.baseline.json"
+
+        def write(inputs, more=""):
+            file.write_text(f"import os\ninputs = {inputs}\n{more}\ndef agent(q): return not os.environ.get('BROKEN')\ndef passes(a, q): return a")
+
+        def shorn_check(*args, **env):
+            clean = {k: v for k, v in os.environ.items() if k != "CI"}
+            done = subprocess.run([sys.executable, "-m", "shorn", "check", str(file), "--dir", self.dir, *args], capture_output=True, text=True,
+                                  env={**clean, "PYTHONPATH": str(ROOT / "src"), **env})
+            return done.returncode, done.stdout + done.stderr
+        write(["q"])
+        code, out = shorn_check(CI="true")
+        self.assertEqual([code, saved.exists()], [2, False], out)
+        self.assertIn("no baseline", out)
+        code, out = shorn_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"saved to {saved.resolve()}:", out)
+        first = saved.read_text()
+        self.assertEqual(json.loads(first), {"inputs": [{"input": "q", "passed": 5, "total": 5}]})
+        self.assertEqual(shorn_check(CI="true")[0], 0)
+        code, out = shorn_check(BROKEN="1")
+        self.assertEqual([code, saved.read_text()], [1, first], "a failed check leaves the baseline alone")
+        self.assertIn("WORSE  0 of 5 passed, was 5 of 5  q", out)
+
+        write(["q", "new one"])
+        code, out = shorn_check(CI="true")
+        self.assertEqual(code, 2)
+        self.assertIn("missing some inputs", out)
+        self.assertEqual(shorn_check()[0], 0)
+        self.assertEqual(len(json.loads(saved.read_text())["inputs"]), 2)
+        self.assertEqual(shorn_check("--save", BROKEN="1")[0], 0)
+        self.assertEqual(json.loads(saved.read_text())["inputs"][0]["passed"], 0)
+
+        write(["q"], "freeze = ['send']")
+        self.assertIn("frozen tools (send) return None", shorn_check()[1])
+        write(["q"], "import not_installed")
+        self.assertEqual(shorn_check()[0], 2, "a check file that does not load is not a worse agent")
+        write(["q"])
+        saved.write_text("{oops")
+        code, out = shorn_check()
+        self.assertEqual(code, 2)
+        self.assertIn("damaged", out)
 
     def test_mistakes_are_explained(self):
         file = Path(self.dir) / "mine.py"
