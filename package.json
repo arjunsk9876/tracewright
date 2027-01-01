@@ -2,14 +2,36 @@
   "name": "tracewright",
   "version": "0.1.0",
   "description": "Find out which steps your LLM agent does not need, and which one makes it fail, by rerunning it.",
+  "keywords": [
+    "llm",
+    "agent",
+    "ai-agents",
+    "testing",
+    "evals",
+    "debugging",
+    "tracing",
+    "cost",
+    "tokens",
+    "cli",
+    "anthropic",
+    "openai",
+    "gemini",
+    "ai-sdk"
+  ],
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/arjunsk9876/tracewright#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arjunsk9876/tracewright.git"
+  },
+  "bugs": "https://github.com/arjunsk9876/tracewright/issues",
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js"
   },
   "bin": {
-    "tracewright": "./src/cli.js"
+    "tracewright": "src/cli.js"
   },
   "files": [
     "src",
@@ -21,6 +43,7 @@
   "scripts": {
     "test": "TRACEWRIGHT_CONFIG=test/.no-config.json node --test test/*.test.js",
     "demo": "node examples/demo.js",
-    "ui": "node src/cli.js ui"
+    "ui": "node src/cli.js ui",
+    "prepublishOnly": "npm test"
   }
 }
