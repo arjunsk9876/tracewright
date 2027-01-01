@@ -6,7 +6,7 @@ import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 import { readRules, shorten } from './slim.js';
-import { recordingFetch } from './fetch.js';
+import { FETCH_CALLS, recordingFetch } from './fetch.js';
 import { wrapped } from './real.js';
 
 export { blame, flaky, prune } from './blame.js';
@@ -274,7 +274,7 @@ export async function span(kind, name, fn, opts = {}) {
     finish('error');
   };
   const usageFrom = (result, fallback) => {
-    if (kind === 'llm') rec.usage ??= normUsage(opts.usage ? opts.usage(result) : result?.usage) ?? fallback;
+    if (kind === 'llm') rec.usage ??= normUsage(opts.usage ? opts.usage(result) : result?.usage ?? result?.usageMetadata) ?? fallback;
   };
 
   try {
@@ -395,7 +395,7 @@ const CREATE_CALLS = [
   'chat.completions.create', 'chat.completions.parse', 'responses.create', 'responses.parse',
 ];
 const STREAM_CALLS = new Set(['messages.stream', 'beta.messages.stream']);
-export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS]);
+export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS, ...FETCH_CALLS]);
 // OpenAI helpers that call create() on the client themselves, so each of those calls is recorded instead.
 const HELPERS = new Set(['chat.completions.stream', 'chat.completions.runTools', 'responses.stream']);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
@@ -420,7 +420,8 @@ const recordingClient = (client, billing) => client.withOptions({
 /**
  * A fetch that records every model call made with it, for libraries that wrap() does not know:
  *   const openai = createOpenAI({ fetch: recordFetch() });
- * Knows the paths of Anthropic's messages and of OpenAI's chat completions and responses, which many others use too.
+ * Knows the paths of Anthropic's messages and of OpenAI's chat completions and responses, which many others use too,
+ * and those of Google's Gemini API and the Vercel AI Gateway.
  */
 export const recordFetch = (fetch = (...args) => globalThis.fetch(...args)) => recordingFetch(fetch, (request, send, { name, url, headers }) =>
   recordRequest(name, request, send, billingOf({ baseURL: url.href, apiKey: headers.get('x-api-key') ?? headers.get('authorization')?.replace(/^Bearer /i, '') })), notRecorded);
@@ -488,6 +489,13 @@ export function wrap(client, path = '', billing = billingOf(client)) {
 function withInstruction(path, body, { text, where }) {
   if (!body || typeof body !== 'object') return body;
   const plus = (old) => (old ? `${old}\n\n${text}` : text);
+  if (path === 'models.generateContent') {
+    const add = (content) => ({ ...content, parts: [...(content?.parts ?? []), { text }] });
+    return where === 'end'
+      ? { ...body, contents: (body.contents ?? []).map((c) => (c.role === 'model' ? c : add(c))) }
+      : { ...body, systemInstruction: add(body.systemInstruction) };
+  }
+  if (path === 'gateway.languageModel') return { ...body, prompt: promptWith(body.prompt ?? [], text, where, plus) };
   const responses = path.startsWith('responses.');
   const list = responses ? 'input' : 'messages';
   if (where === 'end') {
@@ -513,6 +521,24 @@ function withInstruction(path, body, { text, where }) {
   return { ...body, messages: typeof last?.content === 'string'
     ? messages.with(own - 1, { ...last, content: plus(last.content) })
     : [...messages.slice(0, own), { role: 'system', content: text }, ...messages.slice(own)] };
+}
+
+/** The same for the messages of the Vercel AI Gateway, where a tool's answer can only hold its result. */
+function promptWith(prompt, text, where, plus) {
+  if (where === 'system') {
+    const at = prompt.findLastIndex((m) => m.role === 'system');
+    return at === -1 ? [{ role: 'system', content: text }, ...prompt] : prompt.with(at, { ...prompt[at], content: plus(prompt[at].content) });
+  }
+  const added = (output) => {
+    if (output?.type === 'text') return { ...output, value: plus(output.value) };
+    if (output?.type === 'json') return { type: 'text', value: plus(JSON.stringify(output.value)) };
+    return output?.type === 'content' ? { ...output, value: [...output.value, { type: 'text', text }] } : output;
+  };
+  return prompt.map((m) => {
+    if (m.role === 'user') return { ...m, content: [...m.content, { type: 'text', text }] };
+    if (m.role !== 'tool') return m;
+    return { ...m, content: m.content.map((part, i) => (i === m.content.length - 1 && part.type === 'tool-result' ? { ...part, output: added(part.output) } : part)) };
+  });
 }
 
 /** Every price you have set, on disk or through configure(). */

@@ -278,7 +278,8 @@ const looseLine = (names) => `used without tool(), so tests probably run ${names
 
 /** What a step said: just the text of a model reply, or the whole result of anything else. */
 function said(v) {
-  const reply = v?.choices?.[0]?.message?.content ?? (Array.isArray(v?.content) ? v.content.map((b) => b.text ?? '').join('') : v?.output_text);
+  const reply = v?.choices?.[0]?.message?.content ?? v?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('')
+    ?? (Array.isArray(v?.content) ? v.content.map((b) => b.text ?? '').join('') : v?.output_text);
   return clean((typeof reply === 'string' && reply ? reply.replace(/\s+/g, ' ') : JSON.stringify(v)) ?? 'nothing').slice(0, 200);
 }
 

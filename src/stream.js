@@ -4,11 +4,15 @@ const FINALS = ['finalMessage', 'finalChatCompletion', 'finalResponse'];
 
 export const isStream = (v) => v != null && typeof v[Symbol.asyncIterator] === 'function';
 
-/** Text carried by one chunk: plain strings, OpenAI chat and responses, Anthropic events. */
+const partsOf = (v) => v?.candidates?.[0]?.content?.parts;
+
+/** Text carried by one chunk: plain strings, OpenAI chat and responses, Anthropic events, Google, the Vercel AI Gateway. */
 function textOf(c) {
   if (typeof c === 'string') return c;
   if (c?.type === 'content_block_delta') return c.delta?.text ?? c.delta?.partial_json ?? '';
   if (c?.type === 'response.output_text.delta') return c.delta ?? '';
+  if (c?.type === 'text-delta') return c.delta ?? '';
+  if (partsOf(c)) return partsOf(c).map((p) => (p.thought ? '' : p.text ?? '')).join('');
   const delta = c?.choices?.[0]?.delta;
   if (!delta) return '';
   return (delta.content ?? '') + (delta.tool_calls ?? []).map((t) => t.function?.arguments ?? '').join('');
@@ -28,7 +32,7 @@ export function createCollector(max, plain) {
       if (size <= max) chunks.push(copy);
       text += textOf(chunk);
       // Anthropic splits usage over message_start and message_delta; merge the pieces.
-      const u = chunk?.usage ?? chunk?.message?.usage ?? chunk?.response?.usage;
+      const u = chunk?.usage ?? chunk?.usageMetadata ?? chunk?.message?.usage ?? chunk?.response?.usage;
       if (u) usage = { ...usage, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v != null)) };
     },
     result: () => ({

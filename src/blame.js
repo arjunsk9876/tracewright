@@ -261,15 +261,30 @@ function silent(v) {
   const walk = (x, key) => {
     if (typeof x === 'string') return ['text', 'content', 'output_text', 'arguments'].includes(key) ? hush(x) : x;
     if (Array.isArray(x)) {
-      return x.filter((i) => !['tool_use', 'function_call', 'thinking', 'redacted_thinking'].includes(i?.type)).map((i) => walk(i));
+      return x.filter((i) => !i?.functionCall && ![...NOT_TEXT, 'tool-call'].includes(i?.type)).map((i) => walk(i));
     }
     if (!x || typeof x !== 'object') return x;
     const out = Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'tool_calls').map(([k, i]) => [k, walk(i, k)]));
     if (out.stop_reason === 'tool_use') out.stop_reason = 'end_turn';
     if (out.finish_reason === 'tool_calls') out.finish_reason = 'stop';
+    for (const key of ['unified', 'finishReason']) if (out[key] === 'tool-calls') out[key] = 'stop'; // Vercel AI SDK
     return out;
   };
   return walk(v);
+}
+
+const NOT_TEXT = ['tool_use', 'function_call', 'thinking', 'redacted_thinking', 'reasoning'];
+
+/** The same for a stream: every event that opens or closes the reply stays, since clients fail without those. */
+function silentChunks(chunks) {
+  const dropped = new Set(); // positions of the blocks that are gone
+  return chunks.flatMap((c) => {
+    if (!c || typeof c !== 'object') return [empty(c)];
+    const at = c.index ?? c.output_index;
+    if (NOT_TEXT.includes(c.content_block?.type ?? c.item?.type)) dropped.add(at);
+    if ((at !== undefined && dropped.has(at)) || /^(?:tool|reasoning)-/.test(c.type ?? '')) return [];
+    return [silent(typeof c.delta === 'string' ? { ...c, delta: '' } : c)];
+  });
 }
 
 const blank = (s) => {
@@ -278,7 +293,7 @@ const blank = (s) => {
     kind: s.kind,
     name: s.name,
     output: nothing(s.output),
-    ...(s.stream ? { stream: true, chunks: [], ...(s.final !== undefined ? { final: nothing(s.final) } : {}) } : {}),
+    ...(s.stream ? { stream: true, chunks: s.kind === 'llm' ? silentChunks(s.chunks ?? []) : [], ...(s.final !== undefined ? { final: nothing(s.final) } : {}) } : {}),
   };
 };
 

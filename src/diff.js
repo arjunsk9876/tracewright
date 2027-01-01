@@ -7,7 +7,8 @@ const tokens = (s) => totalTokens(s?.usage);
 const dur = (s) => (s?.end ? s.end - s.start : 0);
 
 // Fields a model API fills in anew on every call. They say nothing about what the model did.
-const PER_CALL = new Set(['id', 'created', 'created_at', 'system_fingerprint', 'signature', 'encrypted_content', 'usage', 'tool_call_id', 'tool_use_id', 'call_id', 'item_id']);
+const PER_CALL = new Set(['id', 'created', 'created_at', 'system_fingerprint', 'signature', 'encrypted_content', 'usage', 'tool_call_id', 'tool_use_id', 'call_id', 'item_id',
+  'toolCallId', 'providerMetadata', 'responseId', 'usageMetadata', 'thoughtSignature']);
 function essence(v) {
   if (Array.isArray(v)) return v.map(essence);
   if (!v || typeof v !== 'object') return v;

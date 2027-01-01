@@ -13,13 +13,15 @@ function* objectsIn(v) {
   for (const x of Object.values(v)) yield* objectsIn(x);
 }
 
-/** The tools a model reply asked for: call id -> tool name. Anthropic, OpenAI chat and OpenAI responses, streamed or not. */
+/** The tools a model reply asked for: call id -> tool name. In every format that is recorded, streamed or not. */
 function askedFor(s) {
   const calls = new Map();
   for (const x of objectsIn([s.output, s.final, s.chunks])) {
     if (x.type === 'tool_use' && x.id) calls.set(x.id, x.name);
     else if (x.type === 'function_call' && x.call_id) calls.set(x.call_id, x.name);
     else if (x.id && x.function?.name) calls.set(x.id, x.function.name);
+    else if (x.type === 'tool-call' && !x.providerExecuted) calls.set(x.toolCallId, x.toolName);
+    else if (x.functionCall?.name) calls.set(x.functionCall.id ?? x.functionCall.name, x.functionCall.name); // Google: often without an id
   }
   return calls;
 }
@@ -31,6 +33,8 @@ function answeredIn(s) {
     if (x.type === 'tool_result') ids.add(x.tool_use_id);
     else if (x.role === 'tool') ids.add(x.tool_call_id);
     else if (x.type === 'function_call_output') ids.add(x.call_id);
+    else if (x.type === 'tool-result') ids.add(x.toolCallId);
+    else if (x.functionResponse) ids.add(x.functionResponse.id ?? x.functionResponse.name);
   }
   return ids;
 }
@@ -49,7 +53,7 @@ export function unwrapped(spans) {
     const next = models.slice(i + 1).map((m) => ({ seq: m.seq, ids: answeredIn(m) })).find(({ ids }) => [...calls.keys()].some((id) => ids.has(id)));
     if (!next) return;
     // A model can ask for a tool that does not exist. The agent then answers with an error, and nothing ran.
-    const offered = new Set((s.input?.[0]?.tools ?? []).map((t) => t.name ?? t.function?.name));
+    const offered = new Set((s.input?.[0]?.tools ?? []).flatMap((t) => t.functionDeclarations?.map((f) => f.name) ?? [t.name ?? t.function?.name]));
     const ran = [...calls].filter(([id, name]) => next.ids.has(id) && offered.has(name));
     const steps = spans.filter((x) => x.kind !== 'llm' && x.seq > s.seq && x.seq < next.seq && x.parent === s.parent).length;
     // As many steps as calls: they are recorded, perhaps under another name.

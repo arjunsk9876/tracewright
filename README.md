@@ -111,7 +111,7 @@ npx tracewright audit check.js
 ```
 
 With the Vercel AI SDK, give the provider `recordFetch()` instead of using `wrap`. The same should work for other libraries that
-accept a `fetch` and talk to an API in OpenAI's or Anthropic's format:
+accept a `fetch` and talk to an API in OpenAI's, Anthropic's or Google's format:
 
 ```js
 import { recordFetch, tool as record } from 'tracewright';
@@ -303,7 +303,7 @@ Early: version 0.1, not on npm yet.
   Pages under 30 lines are not shortened.
 - The Anthropic SDK (1.25.0) and the OpenAI SDK (7.83.0) have been tested against a stand-in for each API, not yet with
   real replies. The same goes for the Vercel AI SDK
-  (`ai` 7.1.23 with `@ai-sdk/openai` 4.0.145).
+  (`ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, and its Gateway). Google's API was only tested with requests written by hand.
 
 Traces are plain files in `./.tracewright/`. They contain your prompts and results as they are, secrets included,
 so add that folder to your `.gitignore`.

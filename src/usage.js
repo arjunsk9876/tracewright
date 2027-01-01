@@ -6,6 +6,16 @@ import { listPrice } from './prices.js';
  */
 export function normUsage(u) {
   if (!u || typeof u !== 'object') return null;
+  // Vercel AI SDK: { inputTokens: { total, noCache, cacheRead, cacheWrite }, outputTokens: { total } }
+  if (typeof u.inputTokens === 'object' && u.inputTokens) {
+    const { total, noCache, cacheRead, cacheWrite } = u.inputTokens;
+    return normUsage({ input_tokens: noCache ?? Math.max(0, (total ?? 0) - (cacheRead ?? 0) - (cacheWrite ?? 0)), output_tokens: u.outputTokens?.total ?? 0, cacheRead, cacheWrite });
+  }
+  // Google counts cached tokens inside the prompt, and thinking apart from the answer.
+  if (u.promptTokenCount != null) {
+    const cached = u.cachedContentTokenCount ?? 0;
+    return normUsage({ input_tokens: u.promptTokenCount - cached, output_tokens: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0), cacheRead: cached });
+  }
   let input = u.input_tokens ?? u.prompt_tokens ?? u.inputTokens ?? u.promptTokens;
   const output = u.output_tokens ?? u.completion_tokens ?? u.outputTokens ?? u.completionTokens;
   if (input == null && output == null) return null;

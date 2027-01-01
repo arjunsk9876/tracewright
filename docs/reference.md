@@ -271,15 +271,22 @@ OpenAI sends no token count for a chat stream unless you set `stream_options: { 
 
 **Other libraries.** `recordFetch()` returns a `fetch` that records model calls, for any library that accepts one:
 `createOpenAI({ fetch: recordFetch() })`. Pass your own as `recordFetch(myFetch)`. It records requests whose path ends in
-`/messages`, `/chat/completions` or `/responses`, which many providers and local servers use too, and lets every other request
-through. Only the request body is stored, never the headers with your key. Calls are not recorded twice if you also use `wrap`.
-Not recorded: Google's own API and the Vercel AI Gateway (`model: 'openai/...'` as plain text), which use other paths.
+`/messages`, `/chat/completions` or `/responses`, which many providers and local servers use too, and those to Google's Gemini API and the
+Vercel AI Gateway. Every other request goes straight through. Only the request body is stored, never the headers with your key. Calls are not recorded twice if you also use `wrap`.
+In the Vercel AI SDK, a model written as text (`model: 'openai/...'`) goes through the Gateway. To record those calls, run this before your agent:
+
+```js
+import { createGateway } from 'ai';
+globalThis.AI_SDK_DEFAULT_PROVIDER = createGateway({ fetch: recordFetch() });
+```
+
 `record` tells you when it saw no model call at all.
 
 Prefer `wrap` for the official Anthropic SDK: `recordFetch` leaves its message threads on, so a recorded request can hold only the
 newest messages.
 
-Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, each with a local stand-in for the API.
+Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, each with a local stand-in for the API. Google's format
+was only tested with requests written by hand.
 
 ## Instrument your agent
 
