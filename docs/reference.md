@@ -285,8 +285,8 @@ globalThis.AI_SDK_DEFAULT_PROVIDER = createGateway({ fetch: recordFetch() });
 Prefer `wrap` for the official Anthropic SDK: `recordFetch` leaves its message threads on, so a recorded request can hold only the
 newest messages.
 
-Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, each with a local stand-in for the API. Google's format
-was only tested with requests written by hand.
+Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 with its Gateway,
+`@ai-sdk/openai` 4.0.145 and `@ai-sdk/google` 4.0.150, each with a local stand-in for the API.
 
 ## Instrument your agent
 

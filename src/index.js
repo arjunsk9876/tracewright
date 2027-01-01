@@ -160,7 +160,7 @@ export async function span(kind, name, fn, opts = {}) {
   let inputHash;
   if (opts.input !== undefined) {
     const json = serialize(opts.input);
-    inputHash = hashOf(json);
+    inputHash = hashOf(opts.same ? serialize(opts.same) : json);
     rec.input = fromJson(json, config.maxField);
     rec.inputHash = inputHash;
   }
@@ -401,11 +401,30 @@ const HELPERS = new Set(['chat.completions.stream', 'chat.completions.runTools',
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
 /** Records one model request that is made with fetch. */
+/**
+ * Google often sends tool calls without an id. Clients then make one up, another one every time, so for telling whether
+ * two requests are the same the ids are numbered in order.
+ */
+function withNumberedCalls(request) {
+  const ids = [];
+  const numbered = (call) => {
+    if (!call?.id) return call;
+    if (!ids.includes(call.id)) ids.push(call.id);
+    return { ...call, id: ids.indexOf(call.id) };
+  };
+  return { ...request, contents: request.contents.map((c) => ({ ...c, parts: c.parts?.map((part) => ({
+    ...part,
+    ...(part.functionCall ? { functionCall: numbered(part.functionCall) } : {}),
+    ...(part.functionResponse ? { functionResponse: numbered(part.functionResponse) } : {}),
+  })) })) };
+}
+
 function recordRequest(name, request, send, billing) {
   const { instruct } = als.getStore().run;
   if (instruct) request = withInstruction(name, request, instruct);
   return span('llm', name, () => send(request), {
     input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
+    ...(name === 'models.generateContent' && Array.isArray(request.contents) ? { same: [withNumberedCalls(request)] } : {}),
   });
 }
 

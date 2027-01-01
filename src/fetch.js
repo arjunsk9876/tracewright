@@ -16,7 +16,7 @@ const APIS = [
   { path: /\/chat\/completions$/, name: 'chat.completions.create', last: '[DONE]', ...same },
   { path: /\/responses$/, name: 'responses.create', named: true, ...same },
   { // Google's Gemini API. Its stream is only one of events with alt=sse.
-    path: /\/models\/[^/]+:(?:generateContent|streamGenerateContent)$/,
+    path: /\/[^/]+:(?:generateContent|streamGenerateContent)$/,
     name: 'models.generateContent',
     applies: (url) => !url.pathname.endsWith(':streamGenerateContent') || url.searchParams.get('alt') === 'sse',
     read: ({ body, url }) => ({

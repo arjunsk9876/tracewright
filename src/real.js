@@ -34,7 +34,7 @@ function answeredIn(s) {
     else if (x.role === 'tool') ids.add(x.tool_call_id);
     else if (x.type === 'function_call_output') ids.add(x.call_id);
     else if (x.type === 'tool-result') ids.add(x.toolCallId);
-    else if (x.functionResponse) ids.add(x.functionResponse.id ?? x.functionResponse.name);
+    else if (x.functionResponse) ids.add(x.functionResponse.id).add(x.functionResponse.name); // the id can be one the client made up
   }
   return ids;
 }

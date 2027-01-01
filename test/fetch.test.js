@@ -175,6 +175,41 @@ test('Google and the Vercel AI Gateway are recorded, replayed, moved to another 
   }
 });
 
+test('Google calls with ids the client made up are replayed, tuned models too', () => inTemp(async (dir) => {
+  let calls = 0;
+  const fetch = recordFetch(async () => (calls++, Response.json({
+    candidates: [{ content: { parts: [{ text: 'ok' }] } }], usageMetadata: { promptTokenCount: 9, toolUsePromptTokenCount: 5, candidatesTokenCount: 2 },
+  })));
+  let n = 0;
+  const agent = (q, answers = [0, 1]) => async () => {
+    const ids = [`made-up-${n++}`, `made-up-${n++}`];
+    await (await post(fetch, 'https://generativelanguage.googleapis.com/v1beta/tunedModels/mine:generateContent', {
+      tools: [{ functionDeclarations: [{ name: 'look' }] }],
+      contents: [
+        { role: 'model', parts: ids.map((id) => ({ functionCall: { id, name: 'look', args: { q } } })) },
+        { role: 'user', parts: answers.map((i) => ({ functionResponse: { id: ids[i], name: 'look', response: {} } })) },
+      ],
+    })).json();
+  };
+  let id;
+  await trace('a', (h) => ((id = h.id), agent('x')()), { dir });
+  const [s] = loadRun(dir, id).spans;
+  assert.deepEqual([s.model, s.usage], ['mine', { input: 14, output: 2 }]);
+  assert.equal(s.input[0].contents[0].parts[0].functionCall.id, 'made-up-0', 'the recording keeps the real id');
+  await trace('a', agent('x'), { dir, replay: id });
+  assert.equal(calls, 1);
+  await trace('a', agent('y'), { dir, replay: id });
+  assert.equal(calls, 2, 'another request is not replayed');
+  await trace('a', agent('x', [1, 0]), { dir, replay: id });
+  assert.equal(calls, 3, 'nor are answers that belong to other calls');
+}));
+
+test('a Google call without an id is matched with its answer by name', () => {
+  const call = { kind: 'llm', input: [{ tools: [{ functionDeclarations: [{ name: 'look' }] }] }], output: { candidates: [{ content: { parts: [{ functionCall: { name: 'look', args: {} } }] } }] } };
+  const answer = { kind: 'llm', input: [{ contents: [{ role: 'user', parts: [{ functionResponse: { id: 'made-up', name: 'look', response: {} } }] }] }], output: {} };
+  assert.deepEqual(unwrapped([call, answer]), ['look']);
+});
+
 test('a Google stream that is not made of events goes straight through', () => inTemp(async (dir) => {
   const fetch = recordFetch(async () => Response.json([{}]));
   let id;

@@ -303,7 +303,7 @@ Early: version 0.1, not on npm yet.
   Pages under 30 lines are not shortened.
 - The Anthropic SDK (1.25.0) and the OpenAI SDK (7.83.0) have been tested against a stand-in for each API, not yet with
   real replies. The same goes for the Vercel AI SDK
-  (`ai` 7.1.23 with `@ai-sdk/openai` 4.0.145, and its Gateway). Google's API was only tested with requests written by hand.
+  (`ai` 7.1.23 with `@ai-sdk/openai` 4.0.145 and `@ai-sdk/google` 4.0.150, and its Gateway).
 
 Traces are plain files in `./.tracewright/`. They contain your prompts and results as they are, secrets included,
 so add that folder to your `.gitignore`.
