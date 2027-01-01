@@ -23,15 +23,18 @@ _loop = None
 def call(fn, *args):
     """Call a function that may be async. Always on the same event loop, since async clients belong to one."""
     global _loop
-    result = fn(*args)
-    if not inspect.isawaitable(result):
-        return result
-    if _loop is None or _loop.is_closed():
-        _loop = asyncio.new_event_loop()
+    try:
+        result = fn(*args)
+        if not inspect.isawaitable(result):
+            return result
+        if _loop is None or _loop.is_closed():
+            _loop = asyncio.new_event_loop()
 
-    async def wait():
-        return await result
-    return _loop.run_until_complete(wait())
+        async def wait():
+            return await result
+        return _loop.run_until_complete(wait())
+    except SystemExit as err:  # would end shorn too, and exit code 0 would look like a passed check
+        raise RuntimeError(f"your code called sys.exit({'' if err.code is None else repr(err.code)})") from err
 
 
 class LimitReached(Exception):

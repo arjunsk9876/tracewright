@@ -50,7 +50,7 @@ class Check:
             raise ValueError(f"{file} is not a Python file")
         module = importlib.util.module_from_spec(spec)
         sys.modules.setdefault(path.stem, module)
-        spec.loader.exec_module(module)
+        call(spec.loader.exec_module, module)
         self.agent, self.passes = getattr(module, "agent", None), getattr(module, "passes", None)
         if not callable(self.agent) or not callable(self.passes):
             raise ValueError(f"{file} must have agent(input) and passes(answer, input)")
@@ -91,6 +91,9 @@ def runs_for(folder, check, args):
     # Recording runs every tool for real, so never do that unasked when some of them must not run.
     if check.freeze:
         raise ValueError(f"no recorded runs for \"{check.name}\". Recording runs its frozen tools ({', '.join(check.freeze)}) for real, so do that yourself:  shorn record {check.file}")
+
+    if not check.inputs:
+        raise ValueError(f"inputs is empty in {check.file}")
 
     def say(line):
         print(line, file=sys.stderr if args.json else sys.stdout)
@@ -261,6 +264,8 @@ def read_baseline(file):
 def run_check(args, folder):
     """Exit codes: 0 fine, 1 the agent got worse, 2 could not tell."""
     mod = Check(args.file)
+    if not mod.inputs:
+        raise ValueError(f"inputs is empty in {args.file}, so there is nothing to check")
     file = Path(args.file).resolve().with_suffix(".baseline.json")
     shown = file.relative_to(Path.cwd()) if file.is_relative_to(Path.cwd()) else file
     baseline = None if args.save else read_baseline(file)
@@ -309,6 +314,66 @@ def run_check(args, folder):
         print("not worse" + (", in fact better: --save makes this the new baseline" if overall.get("change") == "better" else "")
               + (", but it uses more tokens" if any(r.get("moreTokens") for r in report["inputs"]) else ""))
     return code
+
+
+def run_audit(args, folder):
+    mod = Check(args.file)
+    runs, max_cost = runs_for(folder, mod, args)
+    total, real, loose = {"reruns": 0, "spent": 0, "unpriced": 0}, {}, []
+
+    def part(what, experiment, **options):
+        if not args.json:
+            print(what, flush=True)
+        report = experiment(mod.agent, runs=runs, passes=mod.passes, dir=folder, freeze=mod.freeze, max_cost=max(0, max_cost - total["spent"]), **options)
+        for k in total:
+            total[k] += report[k]
+        for t in report.get("realTools", []):
+            before = real.get(t["name"])
+            real[t["name"]] = {**before, "calls": before["calls"] + t["calls"], "runs": before["runs"] + t["runs"]} if before else t
+        loose.extend(n for n in report.get("unwrapped", []) if n not in loose)
+        return report
+
+    reliable = part(f"1/3  running each input {args.times} times", flaky, times=args.times)
+    passed, failed = ([run for r in reliable["inputs"] for run in r[k]] for k in ("passed", "failed"))
+    # Without a good answer there is nothing for the other two to compare with.
+    go = passed and not reliable.get("stopped")
+    used = part("2/3  changing what the tools return, to see if the answers follow", facts, times=args.times) if go else None
+    smaller = part("3/3  trying without each step, and with shorter results", prune, models=mod.models) if go and not used.get("stopped") else None
+    if args.json:
+        return print(json.dumps({"flaky": reliable, "facts": used, "prune": smaller, **total}, indent=2))
+
+    todo, count = [], len(passed) + len(failed)
+    print(f"\nreliable    {len(passed)} of {count} runs passed")
+    if failed:
+        todo.append((f"it fails {len(failed)} of {count} times. Look at one:" if passed else f"it did not pass once in {count} runs. Look at one:", f"shorn show {failed[0]}"))
+    if repeats := next((r["repeats"] for r in reliable["inputs"] if "repeats" in r), None):
+        todo.append((f"it repeats a tool call and gets the same result ({clean(', '.join(repeats['tools']))}). See one:", f"shorn show {repeats['example']}"))
+    if used:
+        values = [f for r in used["inputs"] for f in r["facts"] if f["follows"] + f["ignores"] + f["unclear"]]
+        ignored, weak = ([clean(f["value"]) for f in values if f[k]] for k in ("ignores", "accepted"))
+        print("uses tools  " + (f"{sum(f['follows'] > 0 and not f['ignores'] for f in values)} of {len(values)} values in the answers followed the tools" if values
+                                else "not tested: no number, name or date in the answers came from a tool"))
+        if ignored:
+            todo.append((f"it does not always use its tools for {', '.join(ignored)}. See an instruction that often helps:", f"shorn facts {args.file}"))
+        if weak:
+            todo.append((f"passes() also accepts wrong values for {', '.join(weak)}. Make it stricter in {args.file}", None))
+    if smaller:
+        found = [(smaller["removable"], "cut", "step"), (smaller["trimmed"], "shorten", "result"), (smaller["cheaper"], "use a cheaper model for", "call")]
+        cuts = [f"{verb} {len(items)} {noun}{'s' if len(items) > 1 else ''}" for items, verb, noun in found if items]
+        confirmed = smaller.get("confirmed")
+        if cuts and confirmed and confirmed["passed"] == confirmed["runs"]:
+            print(f"can go      {len(smaller['removable'])} of {len(smaller['removable']) + len(smaller['needed'])} steps, and it still passed {confirmed['passed']} of {confirmed['runs']} fresh runs")
+            todo.append((f"{' and '.join(cuts)}. See which:", f"shorn prune {args.file}"))
+        elif not smaller.get("stopped"):
+            print("can go      " + (smaller.get("reason") or ("nothing for sure: it passed less often with all cuts" if cuts else "nothing")))
+    stopped = next((r["stopped"] for r in (reliable, used, smaller) if r and "stopped" in r), None)
+    print("\nwhat to do:" if todo else "" if stopped or real or loose else "\nnothing to fix")
+    for i, (what, then) in enumerate(todo, 1):
+        print(f"  {i}. {what}" + (f"\n       {then}" if then else ""))
+    print(f"\n{spent_line(total)}")
+    if stopped:
+        print(f"{stopped}, so not everything was checked")
+    print_real({"realTools": list(real.values()), "unwrapped": loose})
 
 
 def describe(s):
@@ -454,6 +519,8 @@ def main(argv=None):
     p = command("record", run_record, "run your agent once per input")
     p.add_argument("file", help="your check file")
     p.add_argument("input", nargs="*", help="instead of the inputs in the file")
+    p = experiment("audit", run_audit, "start here: runs flaky, facts and prune, says what to do")
+    p.add_argument("--times", type=whole(1), default=3, metavar="N", help="runs per input, and per value (default 3)")
     p = experiment("prune", run_prune, "what can your agent do without?")
     p.add_argument("--models", metavar="A,B", help="also try these cheaper models")
     p.add_argument("--tries", type=whole(1), default=1, metavar="N", help="passes required in a row (default 1)")

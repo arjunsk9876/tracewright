@@ -18,7 +18,7 @@ It runs on your machine: no account, no dependencies, no telemetry.
 | This run was fine and that one was not. Which step broke it? | `blame` |
 | What happened in this run? | `ui`, `show`, `diff`, `search` |
 
-Your agent is in Python? There is a smaller [Python version](python/README.md), with `record`, `prune`, `flaky`, `facts` and `check`.
+Your agent is in Python? There is a smaller [Python version](python/README.md), with `record`, `audit`, `prune`, `flaky`, `facts` and `check`.
 
 ## Try it
 

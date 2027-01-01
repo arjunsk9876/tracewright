@@ -180,7 +180,7 @@ as the new baseline.
 | --- | --- |
 | 0 | not worse |
 | 1 | the agent got worse |
-| 2 | could not tell: no baseline in CI, a failed model call, or the spending limit |
+| 2 | could not tell: no baseline in CI, no inputs, a failed model call, the spending limit, or your code ended the program |
 
 **Everything runs for real**, tools included, because any part may have changed. That is different from `flaky`,
 where tools answer from the recording. Tools in `freeze` never run: they answer from your latest recording of that

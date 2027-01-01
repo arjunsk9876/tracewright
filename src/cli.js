@@ -228,6 +228,7 @@ async function runsFor(dir, check, file, flags) {
   if (flags.runs) return { runs: flags.runs, maxCost };
   const latest = recordingsOf(dir, check);
   if (latest.size) return { runs: [...latest.values()], maxCost };
+  if (check.inputs?.length === 0) throw new Error(`inputs is empty in ${file}`);
   // Recording runs every tool for real, so never do that unasked when some of them must not run.
   if (check.freeze?.length) {
     throw new Error(`no recorded runs for "${check.name}". Recording runs its frozen tools (${check.freeze.join(', ')}) for real, so do that yourself:  shorn record ${file}`);
@@ -444,7 +445,14 @@ async function runSlim(dir, [file], flags) {
 
 /** Exit codes: 0 fine, 1 the agent got worse, 2 could not tell. */
 async function runCheck(dir, [file], flags) {
+  let done = false;
+  process.on('exit', () => {
+    if (done || process.exitCode) return;
+    console.error('your code called process.exit(), so this check did not finish');
+    process.exitCode = 2; // 0 would look like a passed check
+  });
   const mod = await loadCheck(file);
+  if (mod.inputs?.length === 0) throw new Error(`inputs is empty in ${file}, so there is nothing to check`);
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
   const { path: baselineFile, shown } = beside(file, '.baseline.json');
@@ -470,6 +478,7 @@ async function runCheck(dir, [file], flags) {
   const save = !report.stopped && fresh.length > 0;
   if (save) writeBaseline(baselineFile, [...(baseline ?? []), ...fresh]);
   process.exitCode = report.worse ? 1 : report.stopped ? 2 : 0;
+  done = true;
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
 
   console.log('');

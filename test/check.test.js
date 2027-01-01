@@ -116,6 +116,15 @@ test('the check command: baseline, exit codes, CI and --save', () => {
   assert.equal(JSON.parse(readFileSync(saved, 'utf8')).inputs[0].passed, 0);
   writeFileSync(file, `${readFileSync(file, 'utf8')}\nexport const freeze = ['send'];`);
   assert.match(cli()[1], /frozen tools \(send\) return null/);
+  write([]);
+  [code, out] = cli();
+  assert.equal(code, 2, 'nothing was checked');
+  assert.match(out, /inputs is empty/);
+  writeFileSync(file, "export const agent = async () => (process.env.QUIT ? process.exit(0) : 'right'); export const pass = (out) => out === 'right';");
+  assert.equal(cli(['--save'])[0], 0);
+  [code, out] = cli([], { QUIT: '1' });
+  assert.equal(code, 2, 'an agent that quits is not a passed check');
+  assert.match(out, /process\.exit/);
   writeFileSync(saved, '{oops');
   [code, out] = cli();
   assert.equal(code, 2);

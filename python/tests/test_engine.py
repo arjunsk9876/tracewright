@@ -304,6 +304,28 @@ class Command(Base):
         show = subprocess.run([sys.executable, "-m", "shorn", "show"], cwd=self.dir, capture_output=True, text=True, env={**env, "PYTHONPATH": str(ROOT / "src")})
         self.assertTrue(show.stdout.startswith("old "), show.stderr)
 
+    def test_audit_says_what_to_do(self):
+        example = str(ROOT / "examples" / "agent.py")
+        out = self.run_it("audit", example)
+        self.assertIn("6 of 6 runs passed\nuses tools  2 of 2 values", out)
+        self.assertRegex(out, r"what to do:\n  1\. cut 1 step and shorten 1 result.*\n       shorn prune ")
+        report = json.loads(self.run_it("audit", example, "--json"))
+        self.assertEqual(report["reruns"], sum(report[k]["reruns"] for k in ("flaky", "facts", "prune")))
+
+        file = Path(self.dir) / "mine.py"
+        file.write_text("""
+from shorn import llm, tool
+look = tool("look", lambda: {"capital": "Canberra"})
+say = llm("say", lambda found: "It is Canberra.")
+def agent(q): return say(look())
+def passes(a, q): return "Canberra" in a
+""")
+        self.assertRegex(self.run_it("audit", str(file)), r"does not always use its tools for Canberra.*\n       shorn facts ")
+        file.write_text("def agent(q): return 'no'\ndef passes(a, q): return q is None and a == 'yes'")
+        out = self.run_it("audit", str(file), "--max-cost", "0.5")
+        self.assertRegex(out, r"did not pass once in 3 runs.*\n       shorn show r-")
+        self.assertNotIn("2/3", out)
+
     def test_check_baseline_exit_codes_and_ci(self):
         file, saved = Path(self.dir) / "mine.py", Path(self.dir) / "mine.baseline.json"
 
@@ -342,6 +364,15 @@ class Command(Base):
         self.assertIn("frozen tools (send) return None", shorn_check()[1])
         write(["q"], "import not_installed")
         self.assertEqual(shorn_check()[0], 2, "a check file that does not load is not a worse agent")
+        write([])
+        code, out = shorn_check()
+        self.assertEqual(code, 2, "nothing was checked")
+        self.assertIn("inputs is empty", out)
+        write(["q"], "if os.environ.get('QUIT') == 'load': raise SystemExit(0)")
+        self.assertEqual(shorn_check(QUIT="load")[0], 2)
+        file.write_text("import os, sys\ninputs = ['q']\ndef agent(q): return sys.exit(0) if os.environ.get('QUIT') else True\ndef passes(a, q): return a")
+        self.assertEqual(shorn_check("--save")[0], 0)
+        self.assertEqual(shorn_check(QUIT="agent")[0], 1, "an agent that quits has no answer")
         write(["q"])
         saved.write_text("{oops")
         code, out = shorn_check()
