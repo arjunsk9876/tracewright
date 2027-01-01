@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createMeter, LIMITS, LimitReached, rerunner, spend } from './blame.js';
+import { createMeter, empty, LIMITS, LimitReached, rerunner, spend } from './blame.js';
 import { defaultDir, loadRun } from './store.js';
 import { priceList } from './index.js';
 
@@ -71,26 +71,31 @@ export function shorten(value, args, keep) {
   return walk(value);
 }
 
-/** Rules are { tools: { [name]: { keep } } }, as saved by `tracewright slim`. */
+const validRule = (r) => (r?.off === true ? Object.hasOwn(r, 'returns') : Number.isInteger(r?.keep) && r.keep > 0);
+
+/**
+ * Rules are { tools: { [name]: rule } }, as saved by `tracewright slim`. A rule is { keep: 30 }, or
+ * { off: true, returns: '' } for a tool that no longer runs and returns that value instead.
+ */
 export function readRules(source) {
   const rules = typeof source === 'string' || source instanceof URL ? JSON.parse(readFileSync(source, 'utf8')) : source;
   const tools = rules?.tools;
-  if (!tools || typeof tools !== 'object' || !Object.values(tools).every((r) => Number.isInteger(r?.keep) && r.keep > 0)) {
-    throw new Error('tracewright: slim rules must look like { "tools": { "search": { "keep": 10 } } }');
+  if (!tools || typeof tools !== 'object' || !Object.values(tools).every(validRule)) {
+    throw new Error('tracewright: slim rules must look like { "tools": { "search": { "keep": 30 }, "news": { "off": true, "returns": "" } } }');
   }
   return rules;
 }
 
 /**
- * Find how short each tool's results can be while the agent still passes. Tools answer from the
- * recordings; models are asked again every time.
+ * Find how short each tool's results can be while the agent still passes. With `off`, first try without the tool
+ * at all. Tools answer from the recordings; models are asked again every time.
  *
  * While searching, each input has to pass once, or twice in a row after one miss. At the end the rules are run
  * `times` times per input and must pass at least as often as the original agent, on fewer tokens. Only then is
- * `ok` true. Rules that pass less often are tried once more at the next size up.
+ * `ok` true. Rules that pass less often are eased one step, and checked again.
  */
 export async function slim(agent, {
-  runs, pass, dir = defaultDir(), times = 5, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, onStep,
+  runs, pass, dir = defaultDir(), times = 5, freeze = [], off = false, maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, onStep,
 }) {
   const meter = createMeter({ maxCost, maxReruns });
   const prices = priceList();
@@ -126,8 +131,20 @@ export async function slim(agent, {
     return (await once()) ?? ((await once()) && once());
   };
 
-  const cuts = (spans, name, keep) => spans.some((s) =>
-    s.kind === 'tool' && s.name === name && s.status === 'ok' && sizeOf(shorten(s.output, s.input, keep)) < sizeOf(s.output));
+  const resultsOf = (spans, name) => spans.filter((s) => s.kind === 'tool' && s.name === name && s.status === 'ok' && !s.stream);
+
+  /** Did the rule change anything in this run? */
+  const changes = (spans, name, rule) => resultsOf(spans, name).some((s) => rule.off || sizeOf(shorten(s.output, s.input, rule.keep)) < sizeOf(s.output));
+
+  /** The rules to try for a tool, the biggest cut first. */
+  const optionsFor = (name) => {
+    const spans = cases.flatMap((c) => c.base.spans);
+    const keeps = LEVELS.map((keep) => ({ keep })).filter((rule) => changes(spans, name, rule));
+    // A tool can only be replaced by one empty value, so its results must all have the same shape.
+    const empties = new Set(resultsOf(spans, name).map((s) => JSON.stringify(empty(s.output))));
+    if (!off || freeze.includes(name) || empties.size !== 1 || [...empties][0] === undefined) return keeps;
+    return [{ off: true, returns: JSON.parse([...empties][0]) }, ...keeps];
+  };
 
   let before;
   try {
@@ -139,45 +156,45 @@ export async function slim(agent, {
     for (const s of cases.flatMap((c) => c.base.spans)) {
       if (s.kind === 'tool' && s.status === 'ok' && !s.stream) sizes.set(s.name, (sizes.get(s.name) ?? 0) + sizeOf(s.output));
     }
-    const nextSize = new Map();
+    const easier = new Map(); // what is left to try for each tool
     // Biggest first: that is where the tokens are.
     for (const name of [...sizes.keys()].sort((a, b) => sizes.get(b) - sizes.get(a))) {
-      const levels = LEVELS.filter((keep) => cases.some((c) => cuts(c.base.spans, name, keep)));
-      if (!levels.length) continue;
+      const options = optionsFor(name);
+      if (!options.length) continue;
       let verdict = 'needed';
-      let kept;
-      for (const keep of levels) {
-        const next = { tools: { ...rules.tools, [name]: { keep } } };
+      for (const [i, rule] of options.entries()) {
+        const next = { tools: { ...rules.tools, [name]: rule } };
         let ok = true;
         let reached = false;
         for (const c of cases) {
           const id = await passing(c, next);
           if (!(ok = Boolean(id))) break;
-          reached ||= cuts(loadRun(dir, id).spans, name, keep);
+          reached ||= changes(loadRun(dir, id).spans, name, rule);
         }
         if (!ok) continue;
         // An agent that picks its tools may not have used this one: then passing proves nothing.
-        verdict = reached ? 'shorter' : 'untested';
+        verdict = !reached ? 'untested' : rule.off ? 'not needed' : 'shorter';
         if (reached) {
-          rules.tools[name] = { keep };
-          kept = keep;
-          nextSize.set(name, levels[levels.indexOf(keep) + 1]);
+          rules.tools[name] = rule;
+          easier.set(name, options.slice(i + 1));
         }
         break;
       }
-      onStep?.({ verdict, name, ...(kept ? { keep: kept } : {}) });
+      onStep?.({ verdict, name, ...rules.tools[name] });
     }
-    if (!Object.keys(rules.tools).length) return report({ before, reason: 'no tool result can be made shorter' });
+    if (!Object.keys(rules.tools).length) return report({ before, reason: off ? 'every tool is needed, in full' : 'no tool result can be made shorter' });
 
     onStep?.({ verdict: 'final check', runs: times * cases.length });
     let after = await measure(rules);
-    const longer = Object.fromEntries(Object.keys(rules.tools).flatMap((name) => {
-      const size = nextSize.get(name); // none: this tool gets its full result back
-      return size ? [[name, { keep: size }]] : [];
-    }));
-    if (after.passed < before.passed && Object.keys(longer).length) {
-      onStep?.({ verdict: 'longer', passed: after.passed, runs: times * cases.length });
-      rules.tools = longer;
+    while (after.passed < before.passed) {
+      // A tool with nothing left to try gets its full result back.
+      const eased = Object.fromEntries(Object.keys(rules.tools).flatMap((name) => {
+        const rule = easier.get(name).shift();
+        return rule ? [[name, rule]] : [];
+      }));
+      if (!Object.keys(eased).length) break;
+      onStep?.({ verdict: 'eased', passed: after.passed, runs: times * cases.length });
+      rules.tools = eased;
       after = await measure(rules);
     }
     return report({ before, after, ok: after.passed >= before.passed && after.tokens < before.tokens });

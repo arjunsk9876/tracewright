@@ -25,6 +25,7 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --no-trim         skip trimming big results        --json            print the full report
       --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
   tracewright slim <check.js> [options]                  shorten tool results, if it still passes
+      --off             also switch off tools it does not need
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
@@ -52,6 +53,7 @@ function parse(argv) {
     else if (a === '--all') flags.all = true;
     else if (a === '--json') flags.json = true;
     else if (a === '--save') flags.save = true;
+    else if (a === '--off') flags.off = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
     else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
@@ -310,9 +312,10 @@ async function runSlim(dir, [file], flags) {
   const say = flags.json ? () => {} : console.log;
   const { runs, maxCost } = await runsFor(dir, mod, file, flags);
   const report = await slim(mod.agent, {
-    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze,
+    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze, off: flags.off,
     onStep: ({ verdict, name, keep, runs, passed }) => say(`  ${verdict.padEnd(11)}  ${
-      verdict === 'longer' ? `only ${passed} of ${runs} passed: trying the next size up, ${runs} fresh runs`
+      verdict === 'eased' ? `only ${passed} of ${runs} passed: cutting less, ${runs} fresh runs`
+      : verdict === 'not needed' ? `tool ${clean(name)}: switched off`
       : runs ? `${runs} fresh runs`
       : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': shorter results break the answer'}`}`),
   });
@@ -328,6 +331,11 @@ async function runSlim(dir, [file], flags) {
     if (after.tokens < before.tokens) console.log(`${Math.round((1 - after.tokens / before.tokens) * 100)}% fewer tokens`);
   }
   console.log(spentLine(report));
+  // Always said: an answer can pass without a tool that saves or sends something.
+  const switchedOff = Object.entries(report.rules.tools).filter(([, r]) => r.off).map(([name]) => clean(name));
+  if (report.ok && switchedOff.length) {
+    console.log(`\nwith this file these tools no longer run: ${switchedOff.join(', ')}\nIf one of them saves, sends or changes anything, list it in freeze and run this again.`);
+  }
   if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'tracewright'`);
   else if (report.reason) console.log(report.reason);
   else if (report.stopped) console.log(`${report.stopped}, nothing saved`);
@@ -439,6 +447,7 @@ async function runPrune(dir, [file], flags) {
   }
   console.log(spentLine(report));
   if (report.stopped) console.log(report.stopped);
+  else if (trimmed.length || removable.some((x) => x.kind === 'tool')) console.log(`\nto cut tool results without changing your code:  tracewright slim ${file} --off`);
 }
 
 function describeStep(s) {

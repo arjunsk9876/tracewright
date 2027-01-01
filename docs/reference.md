@@ -42,7 +42,7 @@ you recorded: `trace(name, () => agent(input), { meta: { input } })`.
 
 ## Slim
 
-`prune` tells you what to change. `slim` makes one change for you: it shortens tool results before the model sees them.
+`prune` tells you what to change. `slim` makes some of those changes for you: it shortens tool results before the model sees them, and can switch tools off.
 
 **What is kept.** Text is split into lines and sentences, lists into items. The ones sharing the most words with the
 tool's arguments stay, in their original order, and rare words count for more. JSON stays valid and objects keep their
@@ -51,7 +51,7 @@ fields. Results under 200 characters are never cut, nor are results where no wor
 **How it is tested.** The original agent runs `--times` times per input (default 5). Then each tool, biggest results
 first, is tried with 30 and 100 lines or items, and the first size that passes on every input is kept. One miss is
 forgiven if the next two runs pass, because models slip now and then. At the end all of it runs `--times` times per
-input. If it passes less often than the original, the next size up gets the same check. The rules are saved to `<check file>.slim.json` only if the agent passed at
+input. If it passes less often than the original, every tool is cut one step less and checked again. The rules are saved to `<check file>.slim.json` only if the agent passed at
 least as often as the original, on fewer tokens. Models are asked again each time; tools answer from the recording.
 
 **Before you trust it**
@@ -66,7 +66,13 @@ least as often as the original, on fewer tokens. Models are asked again each tim
 - Only tools wrapped with `tool()` are shortened, and code that reads the result itself gets the short one too.
 - Recordings keep the full result. What the model got is in the input of its call.
 
-Options: `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `slim(agent, { runs, pass, times, freeze, maxCost })`
+**Switching tools off.** With `--off`, each tool is first tried switched off: it does not run, and returns an empty
+value of the same shape. What passes is saved as `{ "off": true, "returns": "" }`. An answer can also pass without a
+tool that saves or sends something, and then switching it off breaks your app without an error. Tools in `freeze` are never
+switched off, so list those there, and read the names it prints before you use the file. Model calls you do not need
+are not removed: `prune` lists them.
+
+Options: `--off`, `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `slim(agent, { runs, pass, times, freeze, off, maxCost })`
 returns `{ ok, rules, before, after }`. `useSlim(rules)` takes a path, a file URL or the rules; `useSlim(null)` turns it off.
 To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }`.
 

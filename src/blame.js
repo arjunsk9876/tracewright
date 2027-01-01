@@ -212,7 +212,7 @@ export async function flaky(agent, {
 }
 
 /** Same shape, no content: what a step would look like if it had found nothing. */
-function empty(v) {
+export function empty(v) {
   if (typeof v === 'string') return '';
   if (typeof v === 'number') return 0;
   if (typeof v === 'boolean') return false;

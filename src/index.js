@@ -32,7 +32,7 @@ export function configure(options = {}) {
 }
 
 /**
- * Shorten tool results from now on, inside and outside traces, by the rules `tracewright slim` saved.
+ * Shorten tool results, or switch tools off, from now on, inside and outside traces, by the rules `tracewright slim` saved.
  * Takes the file's path or URL, or the rules themselves. null turns it off.
  */
 export function useSlim(rules) {
@@ -77,6 +77,7 @@ const hashOf = (json) => createHash('sha256').update(json ?? '').digest('hex').s
 export function replayable(prior, kind, name) {
   if (!prior || prior.kind !== kind || prior.name !== name) return false;
   if (prior.status !== 'ok' || prior.partial) return false;
+  if (prior.attrs?.off && kind === 'tool') return false; // switched off by slim: not what the tool really returns
   if (prior.output?.__truncated) return false;
   if (prior.stream && (prior.chunks?.__truncated || prior.final?.__truncated)) return false;
   return true;
@@ -421,10 +422,12 @@ export function currentRunId() {
 
 // Wrappers: instrument a function once, call it normally everywhere.
 export const tool = (name, fn) => async (...args) => {
-  const result = await span('tool', name, () => fn(...args), { input: args });
+  const rule = (als.getStore()?.run.slim ?? config.slim)?.tools[name];
+  const off = rule?.off === true;
+  const result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: args });
+  if (off) return structuredClone(rule.returns);
   // After recording: the trace keeps the full result, so it can be replayed with other rules.
-  const keep = (als.getStore()?.run.slim ?? config.slim)?.tools[name]?.keep;
-  return keep && !isStream(result) ? shorten(result, args, keep) : result;
+  return rule?.keep && !isStream(result) ? shorten(result, args, rule.keep) : result;
 };
 export const step = (name, fn) => (...args) => span('step', name, () => fn(...args), { input: args });
 export const llm = (name, fn, opts = {}) => (...args) =>

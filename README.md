@@ -104,16 +104,21 @@ Tools often return a whole page when the answer needs a few lines, and you pay f
 each tool's results can be, and tests that the agent still passes as often as before:
 
 ```bash
-node src/cli.js slim examples/agent.js
+node src/cli.js slim examples/agent.js --off
 ```
 
 ```
   shorter      tool search_docs: the best 30 lines or items are enough
+  not needed   tool search_news: switched off
+  not needed   tool fetch_reviews: switched off
 
 before  10 of 10 passed  1203 tok per run  $0.0025
-after   10 of 10 passed  829 tok per run  $0.0017
-31% fewer tokens
+after   10 of 10 passed  364 tok per run  $0.0008
+70% fewer tokens
 ```
+
+`--off` also tries each tool switched off. Without it, `slim` only shortens. Put tools that save, send or change
+something in `freeze`, so they are never switched off: an answer can look fine without them.
 
 It saves the result to a small file. Load it where your app starts, and every `tool()` follows it:
 

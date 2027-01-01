@@ -45,6 +45,7 @@ test('useSlim shortens tool results outside traces, and the trace keeps the full
     assert.ok((await trace('a', (h) => ((id = h.id), search('pro')), { dir })).length < 120);
     assert.equal(loadRun(dir, id).spans[0].output, page);
     assert.throws(() => useSlim({ tools: { search: { keep: 0 } } }), /slim rules/);
+    assert.throws(() => useSlim({ tools: { search: { off: true } } }), /slim rules/, 'must say what to return');
     useSlim(null);
     assert.equal(await search('pro'), page);
   } finally {
@@ -111,6 +112,55 @@ test('slim tries the next size up when the final check fails', async () => {
   assert.deepEqual([report.ok, report.rules, report.after.passed], [true, { tools: { search: { keep: 100 } } }, 3]);
 });
 
+/** An agent with a tool it needs and two it does not. */
+async function withExtras(opts, work) {
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const ran = { search: 0, news: 0, save: 0 };
+  const search = tool('search', async () => (ran.search++, long));
+  const news = tool('news', async () => (ran.news++, { items: ['old', 'news'] }));
+  const save = tool('save', async () => (ran.save++, 'saved'));
+  const client = wrap({ messages: { create: async ({ messages }) => {
+    const text = messages[0].content;
+    return { content: [{ type: 'text', text: text.includes('$20') ? 'right' : 'wrong' }], usage: { input_tokens: text.length, output_tokens: 1 } };
+  } } });
+  const agent = async (q) => {
+    const found = [await search(q), (await news(q)).items.join(), await save(q)].join();
+    return (await client.messages.create({ model: 'm', messages: [{ role: 'user', content: found }] })).content[0].text;
+  };
+  const record = async () => {
+    let id;
+    await trace('a', (h) => ((id = h.id), agent('pro')), { dir, meta: { input: 'pro' } });
+    return id;
+  };
+  const run = async (id, more) => slim(agent, { runs: [id], dir, times: 2, pass: (a) => a === 'right', ...opts, ...more });
+  try {
+    await work({ dir, ran, agent, record, run });
+  } finally {
+    useSlim(null);
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('slim switches tools off only when asked, and never a frozen one', () => withExtras({ freeze: ['save'] }, async ({ ran, agent, record, run }) => {
+  const id = await record();
+  assert.deepEqual((await run(id)).rules, { tools: { search: { keep: 30 } } });
+  const { ok, rules } = await run(id, { off: true });
+  assert.deepEqual([ok, rules], [true, { tools: { search: { keep: 30 }, news: { off: true, returns: { items: [] } } } }]);
+  assert.deepEqual(ran, { search: 1, news: 1, save: 1 }, 'testing runs no tool again');
+  useSlim(rules);
+  assert.equal(await agent('pro'), 'right');
+  assert.deepEqual(ran, { search: 2, news: 1, save: 2 }, 'the tool no longer runs');
+}));
+
+test('a recording made with a tool switched off is not taken for what the tool returns', () => withExtras({}, async ({ ran, record, run }) => {
+  useSlim({ tools: { search: { off: true, returns: '' } } });
+  const id = await record();
+  assert.equal(ran.search, 0);
+  const { before } = await run(id);
+  assert.equal(before.passed, 2);
+  assert.ok(ran.search > 0);
+}));
+
 test('slim stops at the limits and says so', async () => {
   const { report } = await slimming({ reply: () => 'right', maxReruns: 4 });
   assert.equal(report.ok, false);
@@ -126,7 +176,10 @@ test('the slim command saves rules only when they hold up', () => {
     run('record', file);
     const { stdout, stderr } = run('slim', file, '--times', '1');
     assert.match(stdout, /2 of 2 passed[^]*2 of 2 passed[^]*fewer tokens[^]*useSlim/, stderr);
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'a.slim.json'), 'utf8')), { tools: { search_docs: { keep: 30 } } });
+    const saved = () => JSON.parse(readFileSync(join(dir, 'a.slim.json'), 'utf8')).tools;
+    assert.deepEqual(saved(), { search_docs: { keep: 30 } });
+    assert.match(run('slim', file, '--times', '1', '--off').stdout, /no longer run: search_news, fetch_reviews\nIf one of them saves/);
+    assert.deepEqual(saved().search_news, { off: true, returns: '' });
   } finally {
     rmSync(dir, { recursive: true });
   }
