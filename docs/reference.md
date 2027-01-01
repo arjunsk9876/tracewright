@@ -256,8 +256,11 @@ Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode an
 
 Recorded: `messages.create`, `messages.parse` and `messages.stream` (also under `beta`), and OpenAI's
 `create`, `parse` and `stream` of `chat.completions` and `responses`, and `chat.completions.runTools`. Each call a helper
-makes is its own step. `beta.messages.toolRunner` is recorded the same way. Inside a trace it sends the full conversation every
-turn (`thread: false`), so that each recorded request is complete.
+makes is its own step. `beta.messages.toolRunner` and `beta.messages.thread` are recorded the same way. Inside a trace both send the
+full conversation every turn instead of continuing it on the server, so that each recorded request is complete. That means
+`thread.previousMessageId` is `null` there. Create the thread inside your agent: one made before the trace started is not recorded.
+
+A model call that fails and is sent again unchanged is replayed as the try that worked.
 
 Wrap the functions you give `runTools` or `toolRunner` with `tool()` to record them too, and to keep them from running
 again in reruns. What the SDK passes them besides their input is left out of the recording. Inside a trace, `create` returns a plain promise, so

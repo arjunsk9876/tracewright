@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { facts, tool, trace, wrap } from '../src/index.js';
+import { facts, llm, tool, trace, wrap } from '../src/index.js';
 import { loadRun } from '../src/store.js';
 
 /** The parts of the OpenAI SDK (7.83.0) that matter here: its helpers call create() through this._client. */
@@ -103,7 +103,23 @@ function fakeAnthropic(fetch) {
       messages = [...messages, { role: 'assistant', content }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: call.id, content: result }] }];
     }
   };
-  return Object.assign(client, { beta: { messages: { _client: client, toolRunner } } });
+  /** A thread that sends whatever is new, or everything when it does not run on the server. */
+  const threadOf = ({ thread, messages = [], ...body }, options = {}) => {
+    const all = [...messages];
+    return {
+      update: (_params, more) => Object.assign(options, more),
+      options,
+      async send(content) {
+        all.push({ role: 'user', content });
+        const { content: reply } = await post({ ...body, messages: thread === false ? all : all.slice(-1) });
+        all.push({ role: 'assistant', content: reply });
+        return reply[0];
+      },
+    };
+  };
+  return Object.assign(client, { beta: { messages: {
+    _client: client, toolRunner, thread: threadOf, _toolRunnerThread: (body) => ({ thread: threadOf(body), settings: {} }),
+  } } });
 }
 
 test('Anthropic\'s tool runner is recorded request by request, streamed or not', async () => {
@@ -151,6 +167,65 @@ test('Anthropic\'s tool runner is recorded request by request, streamed or not',
     assert.match(loadRun(dir, id).spans[0].error.message, /400 no such model/);
     await assert.rejects(trace('a', (h) => ((id = h.id), ask('dies', true)), { dir }), /Overloaded/);
     assert.equal(loadRun(dir, id).spans[0].status, 'error');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a message thread is recorded with the whole conversation in each request', async () => {
+  const sent = [];
+  const client = wrap(fakeAnthropic(async (_url, { body }) => {
+    sent.push(JSON.parse(body).messages.length);
+    return Response.json({ content: [{ type: 'text', text: `reply ${sent.length}` }] });
+  }));
+  let options;
+  const talk = async () => {
+    const thread = client.beta.messages.thread({ model: 'm' }, { headers: { a: '1' } });
+    options = thread.options;
+    await thread.send('one');
+    return (await thread.send('two')).text;
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  try {
+    await talk();
+    assert.deepEqual(sent.splice(0), [1, 1], 'outside a trace nothing is changed');
+    let id;
+    const live = await trace('a', (h) => ((id = h.id), talk()), { dir });
+    assert.deepEqual([sent, options], [[1, 3], { headers: { a: '1' } }]);
+    assert.equal(loadRun(dir, id).spans.length, 2);
+    assert.equal(await trace('a', talk, { dir, replay: id }), live);
+    assert.equal(sent.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a call that was retried replays as the try that worked, and later steps still line up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  let calls = 0;
+  let ran = 0;
+  const model = llm('m', async (q) => {
+    if (++calls < 3) throw new Error('429');
+    return `${q}!`;
+  });
+  const look = tool('look', async () => ++ran);
+  const agent = async () => {
+    for (;;) {
+      try {
+        return [await model('q'), await look(), await look('b')];
+      } catch {
+        // Try again.
+      }
+    }
+  };
+  try {
+    let id;
+    const live = await trace('a', (h) => ((id = h.id), agent()), { dir });
+    assert.deepEqual([live, calls], [['q!', 1, 2], 3]);
+    let again;
+    assert.deepEqual(await trace('a', (h) => ((again = h.id), agent()), { dir, replay: id }), live);
+    assert.deepEqual([calls, ran], [3, 2]);
+    assert.ok(loadRun(dir, again).spans.every((s) => s.replayed));
   } finally {
     rmSync(dir, { recursive: true });
   }

@@ -102,6 +102,19 @@ function descendants(spans, root) {
   });
 }
 
+/** A model call that failed and was sent again unchanged counts as one step: the try that worked. */
+function afterRetries(run, prior) {
+  if (prior?.kind !== 'llm' || prior.status !== 'error' || !prior.inputHash) return prior;
+  for (let at = prior.seq + 1; ; at++) {
+    const next = run.replay.bySeq.get(at);
+    if (next?.kind !== 'llm' || next.name !== prior.name || next.parent !== prior.parent || next.inputHash !== prior.inputHash) return prior;
+    if (next.status === 'error') continue;
+    // Skip the numbers of the failed tries, so later steps still line up.
+    run.seq = at + 1;
+    return next;
+  }
+}
+
 /** Copy a recorded span (and its children) into the current run without executing it. */
 function serveRecorded(run, prior, rec) {
   const now = Date.now();
@@ -154,7 +167,7 @@ export async function span(kind, name, fn, opts = {}) {
   if (opts.model) rec.model = opts.model;
   if (opts.billing) rec.billing = opts.billing;
 
-  const prior = run.replay?.bySeq.get(seq);
+  const prior = afterRetries(run, run.replay?.bySeq.get(seq));
   // Changes are placed by step number, or as "the 2nd call to search" when the path can vary.
   const type = `${kind} ${name}`;
   const nthOfType = (run.typeCounts.get(type) ?? 0) + 1;
@@ -387,6 +400,18 @@ export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS]);
 const HELPERS = new Set(['chat.completions.stream', 'chat.completions.runTools', 'responses.stream']);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
+/** An Anthropic client whose requests are recorded as they are sent, for SDK helpers that send several by themselves. */
+function recordingClient(client, billing) {
+  const fetch = recordingFetch(client.fetch ?? globalThis.fetch, (request, send) => {
+    const { instruct } = als.getStore()?.run ?? {};
+    if (instruct) request = withInstruction('beta.messages.create', request, instruct);
+    return span('llm', 'beta.messages.create', () => send(request), {
+      input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
+    });
+  });
+  return client.withOptions({ fetch });
+}
+
 /**
  * Trace every model call made through an Anthropic or OpenAI style client:
  *   const client = wrap(new Anthropic());
@@ -407,20 +432,17 @@ export function wrap(client, path = '', billing = billingOf(client)) {
             return value.apply(new Proxy(target, { get: (t, key) => (key === '_client' ? inside : Reflect.get(t, key, t)) }), args);
           };
         }
-        if (full === 'beta.messages.toolRunner' && typeof target._client?.withOptions === 'function') {
+        if ((full === 'beta.messages.toolRunner' || full === 'beta.messages.thread') && typeof target._client?.withOptions === 'function') {
           return (body, options) => {
             if (!als.getStore()) return value.call(target, body, options);
-            const root = target._client;
-            const fetch = recordingFetch(root.fetch ?? globalThis.fetch, (request, send) => {
-              const { instruct } = als.getStore()?.run ?? {};
-              if (instruct) request = withInstruction('beta.messages.create', request, instruct);
-              return span('llm', 'beta.messages.create', () => send(request), {
-                input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
-              });
-            });
+            const messages = recordingClient(target._client, billing).beta.messages;
             // Message threads keep the conversation on the server. A recording needs all of it in each request.
-            const whole = root._supportsMessageThreads ? { ...body, thread: false } : body;
-            return root.withOptions({ fetch }).beta.messages.toolRunner(whole, options);
+            const whole = target._client._supportsMessageThreads ? { ...body, thread: false } : body;
+            if (prop === 'toolRunner') return messages.toolRunner(whole, options);
+            if (typeof messages._toolRunnerThread !== 'function') return value.call(target, body, options);
+            const { thread } = messages._toolRunnerThread(whole);
+            if (options) thread.update({}, options);
+            return thread;
           };
         }
         // Bound to the real object: SDK helpers call each other and must not go through the proxy.
