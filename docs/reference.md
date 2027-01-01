@@ -2,6 +2,14 @@
 
 The details behind the [README](../README.md).
 
+## Audit
+
+Runs `flaky`, `facts` and `slim --off` on your recorded inputs, then lists what to do, each with the command for it.
+It saves nothing next to your code. If the agent never passes, it stops after the first part.
+
+Options: `--times n` (runs per input, default 3), `--max-cost usd` (for all three together), `--run id`, `--json`.
+The limit of 200 reruns counts for each part. With 3 runs, a rare failure is easily missed: use `flaky --times 20` for that.
+
 ## Prune
 
 **How it works.** A step's result is emptied (or shrunk by halves, or the call is moved to another model)
@@ -98,7 +106,13 @@ in that answer that is also in a tool result is then changed in all tool results
 - The change is made on the way to the agent. Your tools answer from the recording, and the trace shows the real result.
 - A sum or a converted price has `no source`, even when it is right.
 
-Options: `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `facts(agent, { runs, pass, times, freeze, maxCost })`.
+**`--fix`** runs when something was ignored. It adds an instruction to every model call made through `wrap(client)`, first at the
+end of the prompt, then in the system prompt, and stops when every answer follows. Calls made another way cannot be changed.
+It is only suggested if all normal runs with it still pass. In an agent with several turns, "at the end" means after every
+user message and tool result.
+
+Options: `--times n`, `--fix`, `--max-cost usd`, `--run id`, `--json`. In code:
+`facts(agent, { runs, pass, times, freeze, maxCost, fix })`, where `fix` is `true` or a list of your own instructions.
 
 ## Flaky
 

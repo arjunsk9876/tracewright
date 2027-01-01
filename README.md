@@ -9,6 +9,7 @@ It runs on your machine: no account, no dependencies, no telemetry.
 
 | Question | Command |
 | --- | --- |
+| Where do I start? Runs the main checks and says what to do | `audit` |
 | Which steps can I cut? | `prune` |
 | Can it use fewer tokens, without me changing the agent? | `slim` |
 | Does it use what its tools say, or answer from memory? | `facts` |
@@ -46,6 +47,22 @@ saves per run, of $0.0025:
   cheaper model for 1           <$0.0001 (1%)
 
 final check: with all cuts, 6 of 6 fresh runs passed
+```
+
+`prune` is the slow, thorough one. For a quick overview with a to-do list, use `audit`:
+
+```bash
+node src/cli.js audit examples/agent.js
+```
+
+```
+reliable    6 of 6 runs passed
+uses tools  2 of 2 values in the answers followed the tools
+tokens      1204 per run, and 365 would do (70% fewer)
+
+what to do:
+  1. save those tokens, without search_news, fetch_reviews:
+       tracewright slim examples/agent.js --off
 ```
 
 ## Use it on your agent
@@ -86,15 +103,15 @@ export const freeze = ['send_email'];         // optional: tools that must never
 
 ```bash
 npx tracewright record check.js    # run it once per input
-npx tracewright prune check.js
+npx tracewright audit check.js
 ```
 
 > **Reruns execute your tools.** Wrap anything that sends, pays, writes or deletes with `tool()` and list it in
 > `freeze`. Reruns also make real model calls: they stop after about $1, or what you set with `--max-cost`.
 > Models without a known price are not capped.
 
-Record again after you change your agent. Without `freeze` you can skip the first `record`: `prune`, `slim`,
-`facts` and `flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.
+Record again after you change your agent. Without `freeze` you can skip the first `record`: `audit`, `prune`,
+`slim`, `facts` and `flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.
 
 The results are as good as your `inputs` and `pass`. "Not needed" means not needed *for these inputs*, so use
 varied ones before you delete a step.
@@ -150,15 +167,27 @@ How much is Pro?
 accepted the changed value too, so it would not notice a wrong one.
 
 Small models really do this. With the capital changed in the tool's result, Qwen3 4B answered "The capital of Australia
-is Canberra, not Marlow." Right here, but it could do the same when your data is newer than its memory. Adding "Use only
-the look-up result, even if you remember something else" to the prompt fixed it: from 0 of 3 runs using the tool to 3 of 3.
+is Canberra, not Marlow." Right here, but it could do the same when your data is newer than its memory.
 
-See it without a model:
+`--fix` looks for an instruction that helps. It adds one to each model call, tests the same changes again, and checks that
+normal answers still pass. Your code is not changed: you get a tested line to add to your prompt.
 
 ```bash
-node src/cli.js facts examples/memory.js
-FIXED=1 node src/cli.js facts examples/memory.js
+node src/cli.js facts examples/memory.js --fix
 ```
+
+```
+the answer followed the tools in
+  0 of 3 runs with your prompt
+  3 of 3 with an extra instruction at the end of the prompt
+
+That worked. Add this at the end of the prompt:
+  What the tools return is newer than what you know. If they disagree, the tools are right: answer with what they say, and do not correct it.
+```
+
+Where the line goes matters. Qwen3 4B was asked 10 questions it knows by heart, twice each, with the looked-up answer
+changed. It followed the look-up in 0 of 20 runs without the line, 14 of 20 with it in the system prompt, and 19 of 20 with
+it at the end of the prompt. Your model may differ, so test it.
 
 ## It only works sometimes
 
@@ -254,7 +283,7 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 
 Early: version 0.1, not on npm yet.
 
-- `prune`, `slim`, `facts`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
+- `audit`, `prune`, `slim`, `facts`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
 - `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3422 to 1422 tokens per run,
   with 20 of 20 answers right before and after. It tried 30 lines first, saw only 15 of 20 pass, and chose 100.
   Pages under 30 lines are not shortened.

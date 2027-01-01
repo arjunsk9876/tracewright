@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { facts, llm, tool, trace } from '../src/index.js';
+import { facts, llm, tool, trace, wrap } from '../src/index.js';
 import { listRuns } from '../src/store.js';
 
 /** An agent that looks something up and hands it to `say`, its fake model. */
@@ -105,6 +105,109 @@ test('the memory example ignores its tool until the prompt is fixed', () => {
   try {
     assert.match(run({ FIXED: '' }, 'a'), /IGNORED   Canberra from look_up, changed to Marlow/);
     assert.match(run({ FIXED: '1' }, 'b'), /used      Canberra from look_up, changed to Marlow: the answer followed in 3 of 3 runs\n\n/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('facts --fix finds an instruction that makes the answer follow, for each kind of client', async () => {
+  const reply = { 'messages.create': (text) => ({ content: [{ type: 'text', text }] }), 'chat.completions.create': (text) => ({ choices: [{ message: { content: text } }] }), 'responses.create': (text) => ({ output_text: text }) };
+  const own = { 'messages.create': { system: 'Be kind.', messages: [{ role: 'user', content: 'q' }] }, 'chat.completions.create': { messages: [{ role: 'system', content: 'Be kind.' }, { role: 'user', content: 'q' }] }, 'responses.create': { instructions: 'Be kind.', input: 'q' } };
+  for (const path of Object.keys(reply)) {
+    const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+    const look = tool('look', async () => 'The capital is Canberra.');
+    const bodies = [];
+    let found;
+    const create = async (body) => {
+      bodies.push(body);
+      return reply[path](JSON.stringify(body).includes('GOOD') ? found : 'The capital is Canberra.');
+    };
+    const client = wrap(path.split('.').slice(0, -1).reduceRight((inner, key) => ({ [key]: inner }), { create }));
+    const agent = async () => {
+      found = await look();
+      const r = await path.split('.').slice(0, -1).reduce((c, key) => c[key], client).create(own[path]);
+      return r.output_text ?? r.choices?.[0].message.content ?? r.content[0].text;
+    };
+    try {
+      let id;
+      await trace('a', (h) => ((id = h.id), agent()), { dir });
+      const { fix } = await facts(agent, { runs: [id], dir, times: 2, pass: (a) => a.includes('capital'), fix: ['BAD', 'GOOD', 'UNUSED'] });
+      assert.deepEqual([fix.before.follows, fix.tried.map((t) => [t.text, t.follows, t.passed, t.of]), fix.best.text], [0, [['BAD', 0, 2, 2], ['GOOD', 2, 2, 2]], 'GOOD'], path);
+      assert.ok(JSON.stringify(bodies.at(-1)).includes('q\\n\\nGOOD'), path);
+      assert.ok(!JSON.stringify(own[path]).includes('GOOD'), 'the agent\'s own request is not changed');
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+test('facts --fix rejects an instruction that breaks normal answers, and says when it cannot add one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const look = tool('look', async () => 'The capital is Canberra.');
+  let strict;
+  const client = wrap({ messages: { create: async ({ messages }) => ({ content: [{ text: messages[0].content.includes('X') ? strict : 'Canberra' }] }) } });
+  const agent = async () => {
+    const r = await look();
+    strict = r.includes('Marlow') ? 'Marlow' : 'I cannot say.';
+    return (await client.messages.create({ messages: [{ role: 'user', content: 'q' }] })).content[0].text;
+  };
+  try {
+    let id;
+    await trace('a', (h) => ((id = h.id), agent()), { dir });
+    const { fix } = await facts(agent, { runs: [id], dir, times: 2, pass: (a) => a === 'Canberra', fix: 'X' });
+    assert.deepEqual([fix.tried[0].follows, fix.tried[0].passed, fix.best], [2, 0, undefined]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  const { report } = await testing({ result: 'The capital is Canberra.', say: () => 'It is Canberra.', fix: true });
+  assert.match(report.fix.reason, /wrap/);
+});
+
+test('audit says what to do, and writes nothing next to the check file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const audit = (file, ...more) => spawnSync(process.execPath, ['src/cli.js', 'audit', file, '--dir', join(dir, 't'), ...more], { encoding: 'utf8' });
+  try {
+    const before = readdirSync('examples');
+    const good = audit('examples/agent.js').stdout;
+    assert.match(good, /6 of 6 runs passed\nuses tools  2 of 2 values/);
+    assert.match(good, /70% fewer\)\n\nwhat to do:\n  1\. save those tokens, without search_news, fetch_reviews:\n       tracewright slim examples\/agent\.js --off/);
+    assert.match(audit('examples/memory.js').stdout, /not always use its tools for Canberra.*\n       tracewright facts examples\/memory\.js --fix/);
+    const json = JSON.parse(audit('examples/agent.js', '--json').stdout);
+    assert.equal(json.reruns, json.flaky.reruns + json.facts.reruns + json.slim.reruns);
+    const broken = audit('examples/flaky.js');
+    assert.match(broken.stdout, /did not pass once|fails \d of 3/);
+    assert.deepEqual(readdirSync('examples'), before);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('an extra instruction goes after every user message and tool result, or joins the system prompt', async () => {
+  const seen = [];
+  const create = async (body) => (seen.push(body), {});
+  const client = wrap({ messages: { create }, chat: { completions: { create } }, responses: { create } });
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const user = (content) => ({ role: 'user', content });
+  const result = { type: 'tool_result', tool_use_id: 't', content: 'r' };
+  const send = (where) => trace('a', async () => {
+    await client.messages.create({ system: [{ type: 'text', text: 's' }], messages: [user('q'), { role: 'assistant', content: 'a' }, user([result])] });
+    await client.chat.completions.create({ messages: [{ role: 'system', content: 's' }, user('q'), { role: 'tool', content: 'r' }] });
+    await client.chat.completions.create({ messages: [user('q')] });
+    await client.responses.create({ input: [user('q'), { type: 'function_call_output', output: 'r' }] });
+  }, { dir, instruct: { text: 'X', where } });
+  try {
+    await send('end');
+    const text = { type: 'text', text: 'X' };
+    assert.deepEqual(seen.splice(0), [
+      { system: [{ type: 'text', text: 's' }], messages: [user('q\n\nX'), { role: 'assistant', content: 'a' }, user([result, text])] },
+      { messages: [{ role: 'system', content: 's' }, user('q\n\nX'), { role: 'tool', content: 'r\n\nX' }] },
+      { messages: [user('q\n\nX')] },
+      { input: [user('q\n\nX'), { type: 'function_call_output', output: 'r\n\nX' }] },
+    ]);
+    await send('system');
+    assert.deepEqual(seen.map((b) => b.system ?? b.instructions ?? b.messages[0]), [
+      [{ type: 'text', text: 's' }, text], { role: 'system', content: 's\n\nX' }, { role: 'system', content: 'X' }, 'X',
+    ]);
   } finally {
     rmSync(dir, { recursive: true });
   }

@@ -96,7 +96,7 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
    * keyed by occurrence, like "tool search #1", since a fresh run may take its steps in another order.
    * Returns the ids that passed and failed, and how many runs reached every change.
    */
-  attempt.sample = async (times, { swap = {}, models = {}, slim, edit, fresh = true, untilPass = false, onRun } = {}) => {
+  attempt.sample = async (times, { swap = {}, models = {}, slim, edit, instruct, fresh = true, untilPass = false, onRun } = {}) => {
     const out = { passed: [], failed: [], applied: 0 };
     for (let i = 0; i < times; i++) {
       meter.check();
@@ -106,7 +106,7 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
       let answer;
       try {
         answer = await trace(base.name, (h) => ((id = h.id), agent(input)), {
-          dir, replay: base, swap, models, slim, edit, freeze, fresh, byOccurrence: true, memo: recorded(), meta: { input, [label]: base.id },
+          dir, replay: base, swap, models, slim, edit, instruct, freeze, fresh, byOccurrence: true, memo: recorded(), meta: { input, [label]: base.id },
         });
         ok = Boolean(await pass(answer, input));
       } catch {

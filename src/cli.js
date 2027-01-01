@@ -20,6 +20,8 @@ const USAGE = `tracewright: local debugger for LLM agent runs
 
   tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
   tracewright record <check.js> [input...]               run your agent once per input
+  tracewright audit <check.js> [options]                 start here: runs flaky, facts and slim, says what to do
+      --times <n>       runs per input (default 3)       --run, --max-cost, --json as below
   tracewright prune <check.js> [options]                 what can your agent do without?
       --models <a,b>    also try these cheaper models    --run <id>        only this run (repeatable)
       --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
@@ -31,6 +33,7 @@ const USAGE = `tracewright: local debugger for LLM agent runs
   tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright facts <check.js> [options]                 does it use its tools, or answer from memory?
+      --fix             if it ignores a tool, look for an instruction that helps
       --times <n>       runs per number (default 3)      --run, --max-cost, --json as above
   tracewright check <check.js> [options]                 did it get worse? exits 1 if so
       --save            make these results the new baseline
@@ -57,6 +60,7 @@ function parse(argv) {
     else if (a === '--json') flags.json = true;
     else if (a === '--save') flags.save = true;
     else if (a === '--off') flags.off = true;
+    else if (a === '--fix') flags.fix = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
     else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
@@ -314,7 +318,8 @@ async function runFacts(dir, [file], flags) {
   if (!times) throw new Error('--times needs at least 1');
   const { runs, maxCost } = await runsFor(dir, mod, file, flags);
   const report = await facts(mod.agent, {
-    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze,
+    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze, fix: flags.fix,
+    onFix: ({ where }) => flags.json || console.log(`\ntrying an extra instruction ${PLACES[where]}`),
     onRun: (verdict, id) => flags.json || console.log(`  ${verdict.padEnd(7)}  ${id}`),
   });
   if (flags.json) return console.log(JSON.stringify(report, null, 2));
@@ -341,9 +346,24 @@ async function runFacts(dir, [file], flags) {
     if (!found.length && !unsourced.length) console.log('  no number or name in this answer came from a tool, so there is nothing to change');
     console.log('');
   }
-  if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt\nTo fix it, try telling the model: use only the tool\'s result, even if you remember something else');
+  if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt');
+  if (report.fix) printFix(report.fix);
+  else if (ignored && !flags.fix) console.log(`to look for an instruction that helps:  tracewright facts ${file} --fix`);
   console.log(spentLine(report));
   if (report.stopped) console.log(`${report.stopped}, so not everything was tested`);
+}
+
+const PLACES = { end: 'at the end of the prompt', system: 'in the system prompt' };
+
+function printFix({ before, tried, best, reason }) {
+  if (reason) return console.log(`no fix tried: ${reason}`);
+  console.log(`\nthe answer followed the tools in\n  ${before.follows} of ${before.runs} runs with your prompt`);
+  for (const t of tried) {
+    console.log(`  ${t.follows} of ${t.runs} with an extra instruction ${PLACES[t.where]}${t.passed < t.of ? `, but only ${t.passed} of ${t.of} normal runs passed` : ''}`);
+  }
+  console.log(best
+    ? `\n${best.follows === best.runs ? 'That worked' : 'That helped, but not every time'}. Add this ${PLACES[best.where]}:\n  ${best.text}`
+    : '\nno instruction helped. A bigger model may, or take the value from the tool in your own code');
 }
 
 async function runSlim(dir, [file], flags) {
@@ -443,6 +463,61 @@ function printEnough(s) {
     const label = input === undefined ? '' : `${clean(typeof input === 'string' ? input : JSON.stringify(input)).slice(0, 60)}  `;
     console.log(`               ${label}-> ${text.length > 160 ? `${text.slice(0, 160)}...` : text || '(nothing)'}`);
   }
+}
+
+/** flaky, facts and slim --off in one go, sharing one spending limit. Writes nothing next to your code. */
+async function runAudit(dir, [file], flags) {
+  const mod = await loadCheck(file);
+  const times = flags.times === undefined ? 3 : count(flags.times, '--times');
+  if (!times) throw new Error('--times needs at least 1');
+  const { runs, maxCost } = await runsFor(dir, mod, file, flags);
+  const say = flags.json ? () => {} : console.log;
+  const total = { reruns: 0, spent: 0, unpriced: 0 };
+  const shared = { runs, dir, times, pass: mod.pass, freeze: mod.freeze };
+  const part = async (what, run, options = {}) => {
+    say(what);
+    const report = await run(mod.agent, { ...shared, ...options, maxCost: Math.max(0, maxCost - total.spent) });
+    for (const key of Object.keys(total)) total[key] += report[key];
+    return report;
+  };
+
+  const reliable = await part(`1/3  running each input ${times} times`, flaky);
+  const passed = reliable.inputs.reduce((n, r) => n + r.passed.length, 0);
+  const all = reliable.inputs.reduce((n, r) => n + r.passed.length + r.failed.length, 0);
+  // Without a good answer there is nothing for the other two to compare with.
+  const go = passed > 0 && !reliable.stopped;
+  const used = go ? await part('2/3  changing what the tools return, to see if the answers follow', facts) : null;
+  const smaller = go && !used.stopped ? await part('3/3  trying with shorter results and fewer tools', slim, { off: true }) : null;
+  if (flags.json) return console.log(JSON.stringify({ flaky: reliable, facts: used, slim: smaller, ...total }, null, 2));
+
+  const todo = [];
+  const row = (what, result) => console.log(`${what.padEnd(12)}${result}`);
+  console.log('');
+  row('reliable', `${passed} of ${all} runs passed`);
+  if (passed < all) todo.push([go ? `it fails ${all - passed} of ${all} times. Find the step that makes the difference:` : `it did not pass once in ${all} runs. Look at one:`,
+    go ? `tracewright flaky ${file}` : `tracewright show ${reliable.inputs.find((r) => r.failed.length)?.failed[0]}`]);
+  const repeated = reliable.inputs.find((r) => r.repeats)?.repeats;
+  if (repeated) todo.push([`it repeats a tool call and gets the same result (${clean(repeated.tools.join(', '))}). See one:`, `tracewright show ${repeated.example}`]);
+
+  if (used) {
+    const values = used.inputs.flatMap((r) => r.facts).filter((f) => f.follows + f.ignores + f.unclear);
+    const ignored = values.filter((f) => f.ignores);
+    const weak = values.filter((f) => f.accepted);
+    row('uses tools', values.length ? `${values.filter((f) => f.follows && !f.ignores).length} of ${values.length} values in the answers followed the tools` : 'not tested: no number or name in the answers came from a tool');
+    if (ignored.length) todo.push([`it does not always use its tools for ${clean(ignored.map((f) => f.value).join(', '))}. Look for an instruction that helps:`, `tracewright facts ${file} --fix`]);
+    if (weak.length) todo.push([`pass() also accepts wrong values for ${clean(weak.map((f) => f.value).join(', '))}. Make it stricter in ${file}`]);
+  }
+  if (smaller) {
+    const { before, after, ok, rules } = smaller;
+    const off = Object.keys(rules.tools).filter((name) => rules.tools[name].off);
+    row('tokens', ok ? `${Math.round(before.tokens)} per run, and ${Math.round(after.tokens)} would do (${Math.round((1 - after.tokens / before.tokens) * 100)}% fewer)` : 'nothing to cut');
+    if (ok) todo.push([`save those tokens${off.length ? `, without ${clean(off.join(', '))}` : ''}:`, `tracewright slim ${file}${off.length ? ' --off' : ''}`]);
+  }
+  const stopped = [reliable, used, smaller].find((r) => r?.stopped)?.stopped;
+  console.log(todo.length ? '\nwhat to do:' : stopped ? '' : '\nnothing to fix');
+  todo.forEach(([what, command], i) => console.log(`  ${i + 1}. ${what}${command ? `\n       ${command}` : ''}`));
+  console.log(`\n${spentLine(total)}`);
+  if (stopped) console.log(`${stopped}, so not everything was checked`);
 }
 
 async function runPrune(dir, [file], flags) {
@@ -569,6 +644,7 @@ async function main() {
   }
 
   if (cmd === 'record') return record(dir, pos);
+  if (cmd === 'audit') return runAudit(dir, pos, flags);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
   if (cmd === 'slim') return runSlim(dir, pos, flags);
   if (cmd === 'facts') return runFacts(dir, pos, flags);

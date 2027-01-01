@@ -342,6 +342,7 @@ export async function trace(name, fn, opts = {}) {
     freeze: new Set(opts.freeze),
     slim: opts.slim, // instead of the useSlim() rules
     edit: opts.edit, // changes every tool result on its way to the agent (used by facts)
+    instruct: opts.instruct, // { text, where: 'end' | 'system' }, added to every model call made through wrap() (used by facts)
     frozen: new Map(),
     memo: opts.memo || null,
     // Ask models again after this step number, even when the input is unchanged. `true` means all of them.
@@ -398,7 +399,9 @@ export function wrap(client, path = '', billing = billingOf(client)) {
         if (!MODEL_CALLS.has(full)) return value.bind(target);
         return (...args) => {
           // Untraced, keep the SDK's own return type (it has extras like withResponse()).
-          if (!als.getStore()) return value.apply(target, args);
+          const run = als.getStore()?.run;
+          if (!run) return value.apply(target, args);
+          if (run.instruct) args = [withInstruction(full, args[0], run.instruct), ...args.slice(1)];
           // Only the request body is recorded: per-request options can carry credentials.
           const result = span('llm', full, () => value.apply(target, args), {
             input: [args[0]],
@@ -412,6 +415,40 @@ export function wrap(client, path = '', billing = billingOf(client)) {
       return value && typeof value === 'object' && NAMESPACES.has(full) ? wrap(value, full, billing) : value;
     },
   });
+}
+
+/**
+ * The same request with one more instruction for the model, in the system prompt or at the end of its messages.
+ * At the end means after every user message and tool result, not only the last: each call then repeats the earlier
+ * ones unchanged, which Claude requires when thinking is sent back.
+ */
+function withInstruction(path, body, { text, where }) {
+  if (!body || typeof body !== 'object') return body;
+  const plus = (old) => (old ? `${old}\n\n${text}` : text);
+  const list = path === 'responses.create' ? 'input' : 'messages';
+  if (where === 'end') {
+    if (typeof body[list] === 'string') return { ...body, [list]: plus(body[list]) };
+    const add = (m) => {
+      if (m?.type === 'function_call_output') return typeof m.output === 'string' ? { ...m, output: plus(m.output) } : m;
+      if (m?.role !== 'user' && m?.role !== 'tool') return m;
+      if (typeof m.content === 'string') return { ...m, content: plus(m.content) };
+      const block = { type: path === 'responses.create' ? 'input_text' : 'text', text };
+      return Array.isArray(m.content) ? { ...m, content: [...m.content, block] } : m;
+    };
+    return Array.isArray(body[list]) ? { ...body, [list]: body[list].map(add) } : body;
+  }
+  if (path === 'responses.create') return { ...body, instructions: plus(body.instructions) };
+  if (path !== 'chat.completions.create') {
+    return { ...body, system: Array.isArray(body.system) ? [...body.system, { type: 'text', text }] : plus(body.system) };
+  }
+  const messages = body.messages ?? [];
+  // With any system messages of its own: some models only accept those at the start.
+  const first = messages.findIndex((m) => m.role !== 'system' && m.role !== 'developer');
+  const own = first === -1 ? messages.length : first;
+  const last = messages[own - 1];
+  return { ...body, messages: typeof last?.content === 'string'
+    ? messages.with(own - 1, { ...last, content: plus(last.content) })
+    : [...messages.slice(0, own), { role: 'system', content: text }, ...messages.slice(own)] };
 }
 
 /** Every price you have set, on disk or through configure(). */
