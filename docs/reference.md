@@ -120,21 +120,23 @@ To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }
 
 ## Facts
 
-Tests whether an answer comes from your tools. The agent first runs until it passes (up to 3 times). Each number and name
+Tests whether an answer comes from your tools. The agent first runs until it passes (up to 3 times). Each number, name and date
 in that answer that is also in a tool result is then changed in all tool results, and the agent runs `--times` times (default 3).
 
 | Result | Meaning |
 | --- | --- |
 | `used` | The answer changed with the tool. |
-| `IGNORED` | In at least one run the old number or name was still there. It came from the model's memory or from your prompt. |
+| `IGNORED` | In at least one run the old value was still there. It came from the model's memory or from your prompt. |
 | `unclear` | The answer had neither value, or both numbers, or the run failed, or the agent did not call the tool that time. |
 | `WEAK TEST` | `pass` accepted an answer with the changed value. `prune` and `slim` rely on `pass`, so fix this first. |
-| `no source` | The number is in no tool result: the agent worked it out, or made it up. |
+| `no source` | The number or date is in no tool result: the agent worked it out, or made it up. |
 
 - Names are found by their capital letter and swapped for made-up ones, also in places like `priya@acme.com`. Not tested:
   names that only ever start a sentence, words in all capitals (`API`), and words that are also written small.
 - A model that argues ("It is Canberra, not Marlow") counts as `IGNORED`: no tool said the old name any more.
-- Dates, versions, and anything that is already in the question are left alone.
+- Dates can be written differently in the tool result and the answer (`2024-01-05` and "5 January 2024" are the same day).
+  The day and month change, the year stays. `1/5/2024` can be either way round, so it is read the way that fits the tool result.
+- Times, versions, ranges like "5-7 March", and anything that is already in the question are left alone.
 - If the agent passes a changed value on to another tool, that call is not in the recording, so the tool runs for real.
   List tools that send or save something in `freeze`.
 - The change is made on the way to the agent. Your tools answer from the recording, and the trace shows the real result.

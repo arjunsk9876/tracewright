@@ -376,7 +376,7 @@ async function runFacts(dir, [file], flags) {
       if (f.accepted) console.log(`  WEAK TEST  pass() also accepts ${f.changedTo}, so it would not notice a wrong ${f.kind}`);
     }
     if (unsourced.length) console.log(`  no source  ${unsourced.join(', ')}: in no tool result, so worked out or made up`);
-    if (!found.length && !unsourced.length) console.log('  no number or name in this answer came from a tool, so there is nothing to change');
+    if (!found.length && !unsourced.length) console.log('  no number, name or date in this answer came from a tool, so there is nothing to change');
     console.log('');
   }
   if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt');
@@ -564,7 +564,7 @@ async function runAudit(dir, [file], flags) {
     const values = used.inputs.flatMap((r) => r.facts).filter((f) => f.follows + f.ignores + f.unclear);
     const ignored = values.filter((f) => f.ignores);
     const weak = values.filter((f) => f.accepted);
-    row('uses tools', values.length ? `${values.filter((f) => f.follows && !f.ignores).length} of ${values.length} values in the answers followed the tools` : 'not tested: no number or name in the answers came from a tool');
+    row('uses tools', values.length ? `${values.filter((f) => f.follows && !f.ignores).length} of ${values.length} values in the answers followed the tools` : 'not tested: no number, name or date in the answers came from a tool');
     if (ignored.length) todo.push([`it does not always use its tools for ${clean(ignored.map((f) => f.value).join(', '))}. Look for an instruction that helps:`, `tracewright facts ${file} --fix`]);
     if (weak.length) todo.push([`pass() also accepts wrong values for ${clean(weak.map((f) => f.value).join(', '))}. Make it stricter in ${file}`]);
   }

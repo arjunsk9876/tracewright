@@ -1,21 +1,28 @@
 import { MODEL_CALLS } from './index.js';
 import { createMeter, LimitReached, LIMITS, rerunner } from './blame.js';
 import { defaultDir, loadRun } from './store.js';
+import { changeDate, changeYear, datesIn, hasDate, otherDate, outsideDates, sameDate, withoutDates } from './dates.js';
 
 // Whole numbers and decimals that stand alone: not part of a word, a date, a time or a version.
 const NUMBER = /(?<![\p{L}\d_]|\d[.,:/-])\d+(?:,\d{3})*(?:\.\d+)?(?![\p{L}\d_]|[.,:/-]\d)/gu;
 
 const textOf = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '');
 const plainNumber = (text) => text.replaceAll(',', '');
-const numbersIn = (v) => new Set((textOf(v).match(NUMBER) ?? []).map(plainNumber));
+const plainNumbers = (text) => (withoutDates(text).match(NUMBER) ?? []).map(plainNumber);
+/** Every number, and the year of every date. */
+const numbersIn = (v) => {
+  const text = textOf(v);
+  return new Set([...plainNumbers(text), ...datesIn(text).flatMap(({ options }) => (options[0].y ? [String(options[0].y)] : []))]);
+};
 
 const shift = (text, by) => text.replace(/\d/g, (d, i) => String((Number(d) + by) % 10 || (i === 0 ? 1 : 0)));
+const isYear = (number) => /^(?:19|20)\d\d$/.test(number);
 
-/** Another number of the same length that appears nowhere in `taken`. */
+/** Another number of the same length that appears nowhere in `taken`. Something that can be a year stays one. */
 function otherThan(number, taken) {
   for (let by = 3; by < 12; by++) {
-    const other = shift(number, by);
-    if (other !== number && !taken.has(other)) return { other, by };
+    const other = isYear(number) ? String(Number(number) - by - 4) : shift(number, by);
+    if (other !== number && !taken.has(other)) return other;
   }
   return null;
 }
@@ -33,10 +40,17 @@ function mapValue(value, text, number = (n) => n) {
   return walk(value);
 }
 
-const changeNumber = (value, number, by) => mapValue(
+const changeNumber = (value, number, other) => mapValue(
   value,
-  (text) => text.replace(NUMBER, (n) => (plainNumber(n) === number ? shift(n, by) : n)),
-  (n) => (String(n) === number ? Number(shift(number, by)) : n),
+  (text) => {
+    const dated = isYear(number) ? changeYear(text, Number(number), other) : text;
+    return outsideDates(dated, (part) => part.replace(NUMBER, (n) => {
+      if (plainNumber(n) !== number) return n;
+      let i = 0;
+      return n.replace(/\d/g, () => other[i++]);
+    }));
+  },
+  (n) => (String(n) === number ? Number(other) : n),
 );
 
 // A capitalised word with a small letter in it: Priya, GitHub, O'Brien. Not API, Don't or Node.js.
@@ -110,7 +124,7 @@ function candidates(answer, results, input) {
 
   const asked = numbersIn(input ?? '');
   const taken = new Set([...asked, ...numbersIn(answer), ...results.flatMap((s) => [...numbersIn(s.output)])]);
-  for (const number of numbersIn(answer)) {
+  for (const number of new Set(plainNumbers(textOf(answer)))) {
     if (asked.has(number)) continue; // repeating the question proves nothing
     const old = (text) => numbersIn(text).has(number);
     const tools = from(old);
@@ -118,15 +132,33 @@ function candidates(answer, results, input) {
     const changed = tools.length ? otherThan(number, taken) : null;
     if (!changed) continue;
     list.push({
-      kind: 'number', value: number, changedTo: changed.other, tools, old,
-      fresh: (text) => numbersIn(text).has(changed.other), edit: (v) => changeNumber(v, number, changed.by),
+      kind: 'number', value: number, changedTo: changed, tools, old,
+      fresh: (text) => numbersIn(text).has(changed), edit: (v) => changeNumber(v, number, changed),
     });
   }
 
   const sources = results.map((s) => textOf(s.output));
   const texts = [textOf(answer), textOf(input ?? ''), ...sources];
+
+  const dates = [];
+  for (const { raw, options, write } of datesIn(textOf(answer))) {
+    if (options.some((o) => hasDate(textOf(input ?? ''), o))) continue;
+    const date = options.find((o) => sources.some((text) => hasDate(text, o)));
+    if (!date) unsourced.push(raw);
+    else if (!dates.some((d) => sameDate(d.date, date))) dates.push({ raw, date, write });
+  }
+  for (const { raw, date, write } of dates) {
+    const other = otherDate(date, texts);
+    if (!other) continue;
+    const old = (text) => hasDate(text, date);
+    list.push({
+      kind: 'date', value: raw, changedTo: write({ ...date, ...other }), tools: from(old), old,
+      fresh: (text) => hasDate(text, other), edit: (v) => mapValue(v, (text) => changeDate(text, date, other)),
+    });
+  }
+
   const free = STAND_INS.filter((word) => !texts.some((text) => hasWord(text, word, 'iu')));
-  for (const name of namesFrom(textOf(answer), sources, textOf(input ?? ''))) {
+  for (const name of namesFrom(withoutDates(textOf(answer)), sources, textOf(input ?? ''))) {
     const words = [...new Set(name.split(' '))];
     if (free.length < words.length) continue;
     const others = free.slice(0, words.length);
@@ -147,7 +179,7 @@ const INSTRUCTIONS = [{ text: TRUST, where: 'end' }, { text: TRUST, where: 'syst
 const toolResults = (spans) => spans.filter((s) => s.kind === 'tool' && s.status === 'ok' && !s.stream);
 
 /**
- * Does the agent use what its tools say? Every number and name in an answer that came from a tool is changed in the
+ * Does the agent use what its tools say? Every number, name and date in an answer that came from a tool is changed in the
  * tool's result, and the agent is run again. If the answer changes with it, the agent used the tool. If the
  * old one is still there, it came from somewhere else: the model's memory, or the prompt.
  *
@@ -158,7 +190,7 @@ const toolResults = (spans) => spans.filter((s) => s.kind === 'tool' && s.status
  *              `accepted` is how many answers with the changed value still got past pass()
  *   fix        { before: { follows, runs }, tried: [{ text, where, follows, runs, passed, of }], best? }; `passed` of `of` runs with
  *              unchanged tools still passed. `best` is the text that helped most without failing any of those
- *   unsourced  numbers in the answer that no tool result and no question contained
+ *   unsourced  numbers and dates in the answer that no tool result and no question contained
  */
 export async function facts(agent, {
   runs, pass, dir = defaultDir(), times = 3, freeze = [], maxCost = LIMITS.maxCost, maxReruns = LIMITS.maxReruns, fix = false, onRun, onFix,

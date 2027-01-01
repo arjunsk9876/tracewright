@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { facts, llm, tool, trace, wrap } from '../src/index.js';
+import { changeDate, datesIn } from '../src/dates.js';
 import { listRuns } from '../src/store.js';
 
 /** An agent that looks something up and hands it to `say`, its fake model. */
@@ -41,8 +42,8 @@ test('facts changes numbers inside data, and catches a pass() that accepts them'
   assert.deepEqual([f.follows, f.accepted], [2, 2]);
 });
 
-test('facts leaves numbers from the question, dates and versions alone, and lists numbers without a source', async () => {
-  const r = await testing({ input: 'for 3 people?', result: '3 seats, v2.0, since 2024-01-05', say: () => 'For 3 people since 2024-01-05 on v2.0 it is 99.' });
+test('facts leaves numbers from the question, times and versions alone, and lists numbers without a source', async () => {
+  const r = await testing({ input: 'for 3 people?', result: '3 seats, v2.0, opens 9:30, 5-7 March', say: () => 'For 3 people at 9:30 on v2.0 it is 99.' });
   assert.deepEqual([r.facts, r.unsourced], [[], ['99']]);
 });
 
@@ -72,6 +73,48 @@ test('facts leaves plain words, days and names from the question alone', async (
     say: () => "The answer: Priya runs Billing on Monday. She doesn't use the API or Node.js. Don't ask.",
   });
   assert.deepEqual(r.facts, []);
+});
+
+test('facts changes a date however it is written, and sees the answer follow', async () => {
+  const seen = [];
+  const say = (d) => {
+    seen.push(d);
+    const [y, m, day] = d.due.split('T')[0].split('-').map(Number);
+    return `It is due on ${new Date(Date.UTC(y, m - 1, day)).toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'UTC' })}.`;
+  };
+  const { facts: found } = await testing({ result: { due: '2024-01-05T10:00:00Z', note: 'Due Jan 5th, not 2024-02-05.', amount: 5 }, say });
+  assert.deepEqual(found.map((f) => [f.kind, f.value, f.changedTo, f.follows]), [['date', '5 January 2024', '17 June 2024', 2]]);
+  assert.deepEqual(seen.at(-1), { due: '2024-06-17T10:00:00Z', note: 'Due Jun 17th, not 2024-02-05.', amount: 5 });
+});
+
+test('facts catches a date from memory, lists one without a source, and skips one from the question', async () => {
+  const landed = await testing({ result: 'Apollo 11 landed on July 20, 1969.', say: () => 'It landed on 20 July 1969.' });
+  assert.deepEqual(landed.facts.map((f) => [f.value, f.follows, f.ignores]), [['20 July 1969', 0, 2]]);
+  const made = await testing({ input: 'What happened on 3 March 2020?', result: 'Nothing.', say: () => 'Nothing on 2020-03-03, ask again on 4 May 2021.' });
+  assert.deepEqual([made.facts, made.unsourced], [[], ['4 May 2021']]);
+});
+
+test('facts changes a year to another year, in dates too', async () => {
+  const seen = [];
+  const { facts: [f, ...more] } = await testing({ result: 'Founded 1998-03-02, in 1998.', say: (r) => (seen.push(r), `In ${r.slice(8, 12)}.`) });
+  assert.deepEqual([f.value, f.changedTo, f.follows, more.length, seen.at(-1)], ['1998', '1991', 2, 0, 'Founded 1991-03-02, in 1991.']);
+});
+
+test('dates are read in every form, and rewritten in the same one', () => {
+  const rewritten = (text) => {
+    const [{ options: [o] }] = datesIn(text);
+    return changeDate(text, o, { ...o, m: 9, ...(o.d ? { d: 22 } : {}) });
+  };
+  for (const [text, expected] of [
+    ['on 2024-01-05.', 'on 2024-09-22.'], ['2024/01/05', '2024/09/22'], ['5 January 2024', '22 September 2024'],
+    ['the 5th of January', 'the 22nd of September'], ['Jan. 5, 2024,', 'Sep. 22, 2024,'], ['JAN 5', 'SEP 22'],
+    ['January 2024', 'September 2024'], ['25/01/2024', '22/09/2024'], ['01/25/2024', '09/22/2024'], ['"2024-01-05T00:00"', '"2024-09-22T00:00"'],
+  ]) assert.equal(rewritten(text), expected);
+  for (const text of ['v1.2.2024.1', '5-7 March 2024', 'March 5-7', 'march 5', '2024-13-45', 'May I?', '10:05', '192.168.1.2024', 'Marching 5']) assert.deepEqual(datesIn(text), [], text);
+  assert.equal(changeDate('July 20, 20/07/1969', { m: 7, d: 20 }, { m: 12, d: 4 }), 'December 4, 04/12/1969');
+  // Either way round, whichever fits.
+  assert.equal(changeDate('1/5/2024', { y: 2024, m: 5, d: 1 }, { m: 9, d: 22 }), '22/9/2024');
+  assert.equal(changeDate('1/5/2024', { y: 2024, m: 1, d: 5 }, { m: 9, d: 22 }), '9/22/2024');
 });
 
 test('facts says so when the agent never passes', async () => {

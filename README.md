@@ -154,8 +154,8 @@ may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
 
 ## Is it using your tools, or its memory?
 
-A right answer can come from the wrong place: the model already knew it, or guessed. `facts` takes each number
-and name in an answer that came from a tool, changes it in the tool's result, and runs the agent again. The answer should change too.
+A right answer can come from the wrong place: the model already knew it, or guessed. `facts` takes each number,
+name and date in an answer that came from a tool, changes it in the tool's result, and runs the agent again. The answer should change too.
 
 ```bash
 node src/cli.js facts examples/agent.js
