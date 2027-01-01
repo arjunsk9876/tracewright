@@ -7,7 +7,8 @@ import { changeDate, changeYear, datesIn, hasDate, otherDate, outsideDates, same
 const NUMBER = /(?<![\p{L}\d_]|\d[.,:/-])\d+(?:,\d{3})*(?:\.\d+)?(?![\p{L}\d_]|[.,:/-]\d)/gu;
 
 const textOf = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '');
-const plainNumber = (text) => text.replaceAll(',', '');
+/** One way to write a number: "1,200.50" and "1200.5" are the same. */
+const plainNumber = (text) => text.replaceAll(',', '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
 const plainNumbers = (text) => (withoutDates(text).match(NUMBER) ?? []).map(plainNumber);
 /** Every number, and the year of every date. */
 const numbersIn = (v) => {
@@ -22,7 +23,7 @@ const isYear = (number) => /^(?:19|20)\d\d$/.test(number);
 function otherThan(number, taken) {
   for (let by = 3; by < 12; by++) {
     const other = isYear(number) ? String(Number(number) - by - 4) : shift(number, by);
-    if (other !== number && !taken.has(other)) return other;
+    if (other !== number && !taken.has(other) && plainNumber(other) === other) return other;
   }
   return null;
 }
@@ -46,11 +47,11 @@ const changeNumber = (value, number, other) => mapValue(
     const dated = isYear(number) ? changeYear(text, Number(number), other) : text;
     return outsideDates(dated, (part) => part.replace(NUMBER, (n) => {
       if (plainNumber(n) !== number) return n;
-      let i = 0;
-      return n.replace(/\d/g, () => other[i++]);
+      const digits = [...other.replace('.', '')];
+      return n.replace(/\d/g, (d) => digits.shift() ?? d); // zeros after the last digit stay
     }));
   },
-  (n) => (String(n) === number ? Number(other) : n),
+  (n) => (String(Math.abs(n)) === number ? Math.sign(n) * Number(other) : n),
 );
 
 // A capitalised word with a small letter in it: Priya, GitHub, O'Brien. Not API, Don't or Node.js.

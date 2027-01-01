@@ -2,6 +2,7 @@
 from .clients import wrap
 from .engine import llm, step, tool, trace
 from .experiments import check, flaky, prune
+from .sources import facts
 
 __version__ = "0.1.0"
-__all__ = ["check", "flaky", "llm", "prune", "step", "tool", "trace", "wrap"]
+__all__ = ["check", "facts", "flaky", "llm", "prune", "step", "tool", "trace", "wrap"]

@@ -113,7 +113,7 @@ class Rerunner:
             self.base["name"], dir=self.folder, replay=self.base, meta={"input": self.input, self.label: self.base["id"]},
             _freeze=self.freeze, _threads=True, **changes,
         )
-        ok, error = False, None
+        ok, error, answer = False, None, None
         try:
             with t:
                 answer = call(self.agent, copy.deepcopy(self.input))
@@ -123,7 +123,7 @@ class Rerunner:
         spans = must_load(self.folder, t.id)["spans"]
         self.meter.add(t.id, spans, self.base)
         guard_frozen(spans, self.freeze)
-        return {"ok": ok, "id": t.id, "spans": spans, "error": error}
+        return {"ok": ok, "id": t.id, "spans": spans, "error": error, "answer": answer}
 
     def attempt(self, swap, models=None):
         """
@@ -143,11 +143,11 @@ class Rerunner:
                 return {**result, "ok": False, "unreached": True}
         return result
 
-    def sample(self, times, swap=None, models=None, on_run=None):
+    def sample(self, times, swap=None, models=None, edit=None, until_pass=False, on_run=None):
         """Run with every model call made again. Changes are named like "tool search #1", since steps can come in another order."""
         out = {"passed": [], "failed": [], "applied": 0}
         for _ in range(times):
-            result = self._run(_swap=swap, _models=models, _memo=self._recorded(), _fresh=True, _by_occurrence=True)
+            result = self._run(_swap=swap, _models=models, _memo=self._recorded(), _fresh=True, _by_occurrence=True, _edit=edit)
             error = None if result["ok"] else api_error(result["spans"])
             if error:
                 raise LimitReached(f"a model call failed: {error}")
@@ -155,7 +155,9 @@ class Rerunner:
             reached = by_key(result)
             out["applied"] += all(reached.get(k, {}).get("overridden") for k in swap or {}) and all(reached.get(k, {}).get("remodeled") for k in models or {})
             if on_run:
-                on_run(result["ok"], result["id"])
+                on_run(result)
+            if until_pass and result["ok"]:
+                break
         return out
 
 
@@ -191,10 +193,10 @@ def flaky(agent, *, runs, passes, dir=None, times=5, freeze=(), max_cost=MAX_COS
         result = {"run": run_id, "input": base["meta"].get("input"), "passed": [], "failed": []}
         inputs.append(result)
 
-        def note(ok, rerun):
-            result["passed" if ok else "failed"].append(rerun)
+        def note(r):
+            result["passed" if r["ok"] else "failed"].append(r["id"])
             if on_run:
-                on_run(ok, rerun)
+                on_run(r["ok"], r["id"])
         try:
             Rerunner(agent, base, passes=passes, folder=folder, tries=1, freeze=freeze, label="flaky", meter=meter).sample(times, on_run=note)
         except LimitReached as err:

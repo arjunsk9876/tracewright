@@ -54,7 +54,7 @@ def descendants(spans, root):
 
 
 class Run:
-    def __init__(self, name, folder, meta, replay, from_step, swap, models, freeze, memo, fresh, by_occurrence):
+    def __init__(self, name, folder, meta, replay, from_step, swap, models, freeze, memo, fresh, by_occurrence, edit):
         self.id = f"r-{_base36(now())}-{secrets.token_hex(2)}"
         self.name, self.dir, self.meta = name, folder, meta
         self.seq = 0
@@ -65,6 +65,7 @@ class Run:
         self.memo = memo
         self.fresh = fresh  # ask models again, even when the input is unchanged
         self.by_occurrence = by_occurrence  # changes are placed as "tool search #2" instead of by step number
+        self.edit = edit  # changes every tool result on its way to the agent
         self.lock = threading.RLock()
         self.open, self.parents = set(), set()
         self.used = set()  # recorded steps that were given back
@@ -208,6 +209,9 @@ class Step:
     def output(self):
         return copy.deepcopy(self.recorded.get("output"))
 
+    def give(self, result):
+        return self.run.edit(result) if self.run.edit and self.rec["kind"] == "tool" else result
+
     def inside(self):
         return _here.set(Place(self.run, self.rec["id"], self.rec["kind"]))
 
@@ -238,12 +242,12 @@ class trace:
     """
 
     def __init__(self, name, *, dir=None, meta=None, replay=None, from_step=None,
-                 _swap=None, _models=None, _freeze=(), _memo=None, _fresh=False, _by_occurrence=False, _threads=False):
+                 _swap=None, _models=None, _freeze=(), _memo=None, _fresh=False, _by_occurrence=False, _threads=False, _edit=None):
         folder = str(dir or default_dir())
         base = load_run(folder, replay) if isinstance(replay, str) else replay
         if replay and not base:
             raise ValueError(f"cannot replay unknown run {replay!r}")
-        self._run = Run(name, folder, meta or {}, base, from_step, _swap, _models, _freeze, _memo, _fresh, _by_occurrence)
+        self._run = Run(name, folder, meta or {}, base, from_step, _swap, _models, _freeze, _memo, _fresh, _by_occurrence, _edit)
         self._replay, self._threads = base, _threads
         self.id = self._run.id
 
@@ -288,7 +292,7 @@ def _recorder(kind, name, fn):
                 return await fn(*args, **kwargs)
             s = start(args, kwargs)
             if s.recorded is not None:
-                return s.output()
+                return s.give(s.output())
             token = s.inside()
             try:
                 result = await fn(*args, **kwargs)
@@ -298,7 +302,7 @@ def _recorder(kind, name, fn):
             finally:
                 _here.reset(token)
             s.done(result)
-            return result
+            return s.give(result)
     else:
         @functools.wraps(fn)
         def run(*args, **kwargs):
@@ -306,7 +310,7 @@ def _recorder(kind, name, fn):
                 return fn(*args, **kwargs)
             s = start(args, kwargs)
             if s.recorded is not None:
-                return s.output()
+                return s.give(s.output())
             token = s.inside()
             try:
                 result = fn(*args, **kwargs)
@@ -316,7 +320,7 @@ def _recorder(kind, name, fn):
             finally:
                 _here.reset(token)
             s.done(result)
-            return result
+            return s.give(result)
     return run
 
 

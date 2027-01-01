@@ -42,6 +42,18 @@ test('facts changes numbers inside data, and catches a pass() that accepts them'
   assert.deepEqual([f.follows, f.accepted], [2, 2]);
 });
 
+test('facts knows a number written with other decimals, or with a minus', async () => {
+  const seen = [];
+  const say = (text) => (d) => (seen.push(d), text(d));
+  const half = await testing({ result: { price: 24.5 }, say: say((d) => `It is $${d.price.toFixed(2)}.`) });
+  assert.deepEqual([half.facts.map((f) => [f.value, f.follows]), half.unsourced], [[['24.5', 2]], []]);
+  const whole = await testing({ result: 'Costs $1,200.00 a year', say: say((d) => `It is $${Number(d.match(/[\d,.]+/)[0].replace(',', ''))}.`) });
+  assert.deepEqual([whole.facts.map((f) => [f.value, f.follows]), whole.unsourced], [[['1200', 2]], []]);
+  assert.match(seen.at(-1), /^Costs \$\d,\d{3}\.00 a year$/);
+  const fell = await testing({ result: { change: -24 }, say: say((d) => `It fell by ${-d.change}%.`) });
+  assert.deepEqual([fell.facts[0].follows, seen.at(-1)], [2, { change: -57 }]);
+});
+
 test('facts leaves numbers from the question, times and versions alone, and lists numbers without a source', async () => {
   const r = await testing({ input: 'for 3 people?', result: '3 seats, v2.0, opens 9:30, 5-7 March', say: () => 'For 3 people at 9:30 on v2.0 it is 99.' });
   assert.deepEqual([r.facts, r.unsourced], [[], ['99']]);

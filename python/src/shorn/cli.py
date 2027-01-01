@@ -12,6 +12,7 @@ from pathlib import Path
 from . import __version__
 from .engine import trace
 from .experiments import MAX_COST, call, check, compare_rates, flaky, input_key, prune
+from .sources import facts
 from .store import default_dir, must_load, own_runs, spent_by
 from .usage import total_tokens
 from .watch import unwrapped
@@ -191,6 +192,52 @@ def run_flaky(args, folder):
     print(f"\n{spent_line(report)}")
     if report.get("stopped"):
         print(report["stopped"])
+    print_real(report)
+
+
+# On Qwen3 4B this worked in 19 of 20 runs.
+TRUST = "What the tools return is newer than what you know. If they disagree, the tools are right: answer with what they say, and do not correct it."
+
+
+def run_facts(args, folder):
+    mod = Check(args.file)
+    runs, max_cost = runs_for(folder, mod, args)
+    report = facts(mod.agent, runs=runs, passes=mod.passes, dir=folder, times=args.times, freeze=mod.freeze, max_cost=max_cost,
+                   on_run=None if args.json else lambda verdict, run: print(f"  {verdict:<7}  {run}", flush=True))
+    if args.json:
+        return print(json.dumps(report, indent=2))
+    print()
+    ignored = False
+    for r in report["inputs"]:
+        if r["input"] is not None:
+            print(label(r["input"]))
+        if "reason" in r:
+            print(f"  {r['reason']}\n")
+        if "answer" not in r:
+            continue
+        print(f"  answer: {clean(r['answer'])[:160]}")
+        for f in r["facts"]:
+            total = f["follows"] + f["ignores"] + f["unclear"]
+            if not total:
+                continue  # stopped before its first run
+            ignored |= f["ignores"] > 0
+            print(f"  {'IGNORED' if f['ignores'] else 'used' if f['follows'] else 'unclear':<8}  {clean(f['value'])} from {clean(', '.join(f['tools']))}, changed to {clean(f['changedTo'])}: " + (
+                f"the answer still said {clean(f['value'])} in {f['ignores']} of {total} runs" if f["ignores"]
+                else f"the answer followed in {f['follows']} of {total} runs" if f["follows"] else "no run gave a clear answer"))
+            if "example" in f:
+                print(f"            see one:  shorn show {f['example']}")
+            if f["accepted"]:
+                print(f"  WEAK TEST  passes() also accepts {clean(f['changedTo'])}, so it would not notice a wrong {f['kind']}")
+        if r["unsourced"]:
+            print(f"  no source  {clean(', '.join(r['unsourced']))}: in no tool result, so worked out or made up")
+        if not r["facts"] and not r["unsourced"]:
+            print("  no number, name or date in this answer came from a tool, so there is nothing to change")
+        print()
+    if ignored:
+        print(f"IGNORED means it came from somewhere else: the model's memory, or your prompt.\nThis often helps, at the end of the prompt:\n  {TRUST}\n")
+    print(spent_line(report))
+    if report.get("stopped"):
+        print(f"{report['stopped']}, so not everything was tested")
     print_real(report)
 
 
@@ -414,6 +461,8 @@ def main(argv=None):
     p.add_argument("--no-trim", action="store_true", help="skip trimming big results")
     p = experiment("flaky", run_flaky, "how often does it pass?")
     p.add_argument("--times", type=whole(1), default=5, metavar="N", help="runs per input (default 5)")
+    p = experiment("facts", run_facts, "does it use its tools, or answer from memory?")
+    p.add_argument("--times", type=whole(1), default=3, metavar="N", help="runs per number, name or date (default 3)")
     p = experiment("check", run_check, "did it get worse? exits 1 if so", recorded=False)
     p.add_argument("--save", action="store_true", help="make these results the new baseline")
     p.add_argument("--times", type=whole(1), default=5, metavar="N", help="runs per input (default 5)")

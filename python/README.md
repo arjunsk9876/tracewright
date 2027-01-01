@@ -10,6 +10,7 @@ dependencies, no telemetry. Needs Python 3.10 or newer.
 | --- | --- |
 | Which steps can I cut? | `prune` |
 | Does it only work sometimes? Did my fix help? | `flaky` |
+| Does it use its tools, or answer from memory? | `facts` |
 | Did my change make it worse? | `check` |
 | What happened in this run? | `show` |
 
@@ -60,6 +61,7 @@ freeze = ["send_email"]             # optional: tools that must never run during
 shorn record check.py         # run it once per input
 shorn prune check.py
 shorn flaky check.py
+shorn facts check.py
 ```
 
 > **Reruns can execute your tools.** They answer from the recording when they can, but run for real when the agent asks for something
@@ -67,6 +69,21 @@ shorn flaky check.py
 > stop after about $1, or what you set with `--max-cost`. Models without a known price are not capped. Only Claude prices are built in.
 
 To try it without an API key, run `shorn prune examples/agent.py` in a clone of this folder. The model in it is fake.
+
+## Does it use its tools?
+
+An agent can look something up, and then answer from memory. The answer is right today, and wrong when the data changes. `facts` finds
+that: it changes each number, name and date in the tool results, runs the agent again, and sees whether the answer follows.
+
+```
+What is the capital of Australia?
+  answer: The capital is Canberra.
+  IGNORED   Canberra from look_up, changed to Marlow: the answer still said Canberra in 3 of 3 runs
+```
+
+It also shows values your `passes` accepts although they are wrong, and numbers that no tool returned. The change is made on the way to
+the agent: tools still answer from the recording. If the agent hands a changed value to another tool, that one runs for real, so list
+tools that send or save something in `freeze`.
 
 ## Stop a worse agent from being merged
 
@@ -117,7 +134,7 @@ answers, save the baseline without them too: `shorn check check.py --save --dir 
 ## Status
 
 Early. Tested with the `anthropic` (2.25.0 and 0.125.0) and `openai` (3.77.0 and 1.109.1) packages against a local stand-in for their
-APIs, not yet with real replies. Only in the JavaScript version so far: `audit`, `slim`, `facts`, `blame` and the viewer. Bedrock, Vertex and Google's
+APIs, not yet with real replies. Only in the JavaScript version so far: `audit`, `slim`, `facts --fix`, `blame` and the viewer. Bedrock, Vertex and Google's
 Gemini are not recorded.
 
 MIT license.
