@@ -76,6 +76,25 @@ Options: `--off`, `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: 
 returns `{ ok, rules, before, after }`. `useSlim(rules)` takes a path, a file URL or the rules; `useSlim(null)` turns it off.
 To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }`.
 
+## Facts
+
+Tests whether an answer comes from your tools. The agent first runs until it passes (up to 3 times). Each number in that
+answer that is also in a tool result is then changed in all tool results, and the agent runs `--times` times (default 3).
+
+| Result | Meaning |
+| --- | --- |
+| `used` | The answer changed with the tool. |
+| `IGNORED` | In at least one run the old number was still there. It came from the model's memory or from your prompt. |
+| `unclear` | The answer had neither number or both, or the agent did not call the tool that time. |
+| `WEAK TEST` | `pass` accepted an answer with the changed number. `prune` and `slim` rely on `pass`, so fix this first. |
+| `no source` | The number is in no tool result: the agent worked it out, or made it up. |
+
+- Only numbers are tested. Names, dates, versions and numbers that are already in the question are left alone.
+- The change is made on the way to the agent. Your tools answer from the recording, and the trace shows the real result.
+- A sum or a converted price has `no source`, even when it is right.
+
+Options: `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `facts(agent, { runs, pass, times, freeze, maxCost })`.
+
 ## Flaky
 
 Each recorded input is run `--times` times (default 5). The model is asked again every time; tools answer from
@@ -154,7 +173,7 @@ are not found.
 Swapping a step makes the model calls after it run again, and they may pass by luck. So when a swap works, the
 bad run is also tried without it. If that can pass too, the step is not blamed.
 
-Reruns made by `prune`, `slim`, `flaky`, `check` and `blame` are hidden from `ls`; use `ls --all` to see them.
+Reruns made by `prune`, `slim`, `facts`, `flaky`, `check` and `blame` are hidden from `ls`; use `ls --all` to see them.
 
 ## Your plans and costs
 

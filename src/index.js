@@ -10,6 +10,7 @@ import { readRules, shorten } from './slim.js';
 export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
 export { slim } from './slim.js';
+export { facts } from './facts.js';
 
 const als = new AsyncLocalStorage();
 
@@ -340,6 +341,7 @@ export async function trace(name, fn, opts = {}) {
     models: opts.models || {},
     freeze: new Set(opts.freeze),
     slim: opts.slim, // instead of the useSlim() rules
+    edit: opts.edit, // changes every tool result on its way to the agent (used by facts)
     frozen: new Map(),
     memo: opts.memo || null,
     // Ask models again after this step number, even when the input is unchanged. `true` means all of them.
@@ -422,11 +424,13 @@ export function currentRunId() {
 
 // Wrappers: instrument a function once, call it normally everywhere.
 export const tool = (name, fn) => async (...args) => {
-  const rule = (als.getStore()?.run.slim ?? config.slim)?.tools[name];
+  const run = als.getStore()?.run;
+  const rule = (run?.slim ?? config.slim)?.tools[name];
   const off = rule?.off === true;
-  const result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: args });
+  let result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: args });
   if (off) return structuredClone(rule.returns);
   // After recording: the trace keeps the full result, so it can be replayed with other rules.
+  if (run?.edit && !isStream(result)) result = run.edit(result);
   return rule?.keep && !isStream(result) ? shorten(result, args, rule.keep) : result;
 };
 export const step = (name, fn) => (...args) => span('step', name, () => fn(...args), { input: args });

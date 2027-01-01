@@ -111,7 +111,7 @@ export function summarize(run, plans = readSettings().plans) {
     cost: hasCost ? cost : null,
     errors,
     costLabel: costUnderPlans(run.spans, plans).label,
-    experiment: run.meta?.prune ? 'prune' : run.meta?.blame ? 'blame' : run.meta?.flaky ? 'flaky' : run.meta?.check ? 'check' : run.meta?.slim ? 'slim' : null,
+    experiment: run.meta?.prune ? 'prune' : run.meta?.blame ? 'blame' : run.meta?.flaky ? 'flaky' : run.meta?.check ? 'check' : run.meta?.slim ? 'slim' : run.meta?.facts ? 'facts' : null,
   };
 }
 

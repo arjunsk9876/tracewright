@@ -11,6 +11,7 @@ It runs on your machine: no account, no dependencies, no telemetry.
 | --- | --- |
 | Which steps can I cut? | `prune` |
 | Can it use fewer tokens, without me changing the agent? | `slim` |
+| Does it use what its tools say, or answer from memory? | `facts` |
 | Why does it only work sometimes? Did my fix help? | `flaky` |
 | Did my change make it worse? | `check` |
 | This run was fine and that one was not. Which step broke it? | `blame` |
@@ -92,8 +93,8 @@ npx tracewright prune check.js
 > `freeze`. Reruns also make real model calls: they stop after about $1, or what you set with `--max-cost`.
 > Models without a known price are not capped.
 
-Record again after you change your agent. Without `freeze` you can skip the first `record`: `prune`, `slim` and
-`flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.
+Record again after you change your agent. Without `freeze` you can skip the first `record`: `prune`, `slim`,
+`facts` and `flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.
 
 The results are as good as your `inputs` and `pass`. "Not needed" means not needed *for these inputs*, so use
 varied ones before you delete a step.
@@ -129,6 +130,24 @@ useSlim('check.slim.json');
 
 "Best" means the lines that share words with what the tool was asked for. No extra model call is made. Other questions
 may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
+
+## Is it using your tools, or its memory?
+
+A right answer can come from the wrong place: the model already knew it, or guessed. `facts` takes each number in an
+answer that came from a tool, changes it in the tool's result, and runs the agent again. The answer should change too.
+
+```bash
+node src/cli.js facts examples/agent.js
+```
+
+```
+How much is Pro?
+  answer: Pro costs $20 a month.
+  used      20 from search_docs, changed to 53: the answer followed in 3 of 3 runs
+```
+
+`IGNORED` means the old number was still there, so it did not come from the tool. `WEAK TEST` means your `pass`
+accepted the changed number too, so it would not notice a wrong one.
 
 ## It only works sometimes
 
@@ -224,9 +243,10 @@ node ../../src/cli.js prune support.js --max-cost 0.50
 
 Early: version 0.1, not on npm yet.
 
-- `prune`, `slim`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
-- `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3439 to 595 tokens per
-  run, and 26 of 30 answers were right instead of 27. Pages under 30 lines are left as they are.
+- `prune`, `slim`, `facts`, `flaky` and `check` have been run on a real local model (Qwen3 4B).
+- `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3422 to 1422 tokens per run,
+  with 20 of 20 answers right before and after. It tried 30 lines first, saw only 15 of 20 pass, and chose 100.
+  Pages under 30 lines are not shortened.
 - The Anthropic SDK (1.25.0) has been tested against a stand-in for the API, not yet with real Claude replies.
 - The OpenAI SDK should work but has not been tested.
 

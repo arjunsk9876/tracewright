@@ -11,6 +11,7 @@ import { totalTokens } from './usage.js';
 import { diffRuns } from './diff.js';
 import { compareRates, lastResult, saveResult } from './history.js';
 import { slim } from './slim.js';
+import { facts } from './facts.js';
 import { check, readBaseline, writeBaseline } from './check.js';
 import { createServer } from './server.js';
 import { average } from './waste.js';
@@ -29,6 +30,8 @@ const USAGE = `tracewright: local debugger for LLM agent runs
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
+  tracewright facts <check.js> [options]                 does it use its tools, or answer from memory?
+      --times <n>       runs per number (default 3)      --run, --max-cost, --json as above
   tracewright check <check.js> [options]                 did it get worse? exits 1 if so
       --save            make these results the new baseline
       --times <n>       runs per input (default 5)       --max-cost, --json as above
@@ -167,7 +170,7 @@ function plan(dir, [action, ...args], flags) {
   }
 }
 
-/** Runs you recorded, leaving out the reruns that prune, slim, flaky, check and blame make. */
+/** Runs you recorded, leaving out the reruns that prune, slim, facts, flaky, check and blame make. */
 const ownRuns = (dir) => listRuns(dir).filter((r) => !r.experiment);
 
 /** A check file exports agent(input) and pass(answer, input); name, inputs, freeze are optional. */
@@ -303,6 +306,44 @@ function beside(file, ending) {
   const path = resolve(file).replace(/\.[^./\\]+$/, '') + ending;
   const near = relative(process.cwd(), path);
   return { path, shown: near.startsWith('..') ? path : near };
+}
+
+async function runFacts(dir, [file], flags) {
+  const mod = await loadCheck(file);
+  const times = flags.times === undefined ? 3 : count(flags.times, '--times');
+  if (!times) throw new Error('--times needs at least 1');
+  const { runs, maxCost } = await runsFor(dir, mod, file, flags);
+  const report = await facts(mod.agent, {
+    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze,
+    onRun: (verdict, id) => flags.json || console.log(`  ${verdict.padEnd(7)}  ${id}`),
+  });
+  if (flags.json) return console.log(JSON.stringify(report, null, 2));
+  console.log('');
+  let ignored = 0;
+  for (const { input, answer, facts: found, unsourced, reason } of report.inputs) {
+    if (input !== undefined) console.log(clean(typeof input === 'string' ? input : JSON.stringify(input)));
+    if (reason) console.log(`  ${reason}\n`);
+    if (answer === undefined) continue;
+    console.log(`  answer: ${clean(typeof answer === 'string' ? answer : JSON.stringify(answer)).slice(0, 160)}`);
+    for (const f of found) {
+      const total = f.follows + f.ignores + f.unclear;
+      if (!total) continue; // stopped before its first run
+      if (f.ignores) ignored++;
+      const verdict = f.ignores ? 'IGNORED' : f.follows ? 'used' : 'unclear';
+      console.log(`  ${verdict.padEnd(8)}  ${f.number} from ${clean(f.tools.join(', '))}, changed to ${f.changedTo}: ${
+        f.ignores ? `the answer still said ${f.number} in ${f.ignores} of ${total} runs`
+        : f.follows ? `the answer followed in ${f.follows} of ${total} runs`
+        : 'the answer had neither number, or both'}`);
+      if (f.example) console.log(`            see one:  tracewright show ${f.example}`);
+      if (f.accepted) console.log(`  WEAK TEST  pass() also accepts ${f.changedTo}, so it would not notice a wrong number`);
+    }
+    if (unsourced.length) console.log(`  no source  ${unsourced.join(', ')}: in no tool result, so worked out or made up`);
+    if (!found.length && !unsourced.length) console.log('  no number in this answer came from a tool, so there is nothing to change');
+    console.log('');
+  }
+  if (ignored) console.log('IGNORED means the number came from somewhere else: the model\'s memory, or your prompt');
+  console.log(spentLine(report));
+  if (report.stopped) console.log(`${report.stopped}, so not every number was tested`);
 }
 
 async function runSlim(dir, [file], flags) {
@@ -530,6 +571,7 @@ async function main() {
   if (cmd === 'record') return record(dir, pos);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
   if (cmd === 'slim') return runSlim(dir, pos, flags);
+  if (cmd === 'facts') return runFacts(dir, pos, flags);
   if (cmd === 'flaky') return runFlaky(dir, pos, flags);
   if (cmd === 'check') return runCheck(dir, pos, flags);
   if (cmd === 'blame') return runBlame(dir, pos, flags);
