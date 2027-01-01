@@ -6,6 +6,7 @@ import { normUsage, costOf } from './usage.js';
 import { readSettings } from './plans.js';
 import { billingOf } from './billing.js';
 import { readRules, shorten } from './slim.js';
+import { recordingFetch } from './fetch.js';
 
 export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
@@ -405,6 +406,22 @@ export function wrap(client, path = '', billing = billingOf(client)) {
             return value.apply(new Proxy(target, { get: (t, key) => (key === '_client' ? inside : Reflect.get(t, key, t)) }), args);
           };
         }
+        if (full === 'beta.messages.toolRunner' && typeof target._client?.withOptions === 'function') {
+          return (body, options) => {
+            if (!als.getStore()) return value.call(target, body, options);
+            const root = target._client;
+            const fetch = recordingFetch(root.fetch ?? globalThis.fetch, (request, send) => {
+              const { instruct } = als.getStore()?.run ?? {};
+              if (instruct) request = withInstruction('beta.messages.create', request, instruct);
+              return span('llm', 'beta.messages.create', () => send(request), {
+                input: [request], model: request.model, billing, withModel: (model) => () => send({ ...request, model }),
+              });
+            });
+            // Message threads keep the conversation on the server. A recording needs all of it in each request.
+            const whole = root._supportsMessageThreads ? { ...body, thread: false } : body;
+            return root.withOptions({ fetch }).beta.messages.toolRunner(whole, options);
+          };
+        }
         // Bound to the real object: SDK helpers call each other and must not go through the proxy.
         if (!MODEL_CALLS.has(full)) return value.bind(target);
         return (...args) => {
@@ -470,16 +487,22 @@ export function currentRunId() {
   return als.getStore()?.run.id ?? null;
 }
 
+/**
+ * A tool's own arguments. The SDKs' tool loops also pass the runner, or the call that asked for the tool. Those hold
+ * ids that are new every time, so with them a rerun would never find the recorded result, and run the tool for real.
+ */
+const ownArgs = (args) => args.filter((a, i) => i === 0 || !(a?.controller instanceof AbortController || a?.toolUseBlock || a?.toolCall || a?.toolCallId));
+
 // Wrappers: instrument a function once, call it normally everywhere.
 export const tool = (name, fn) => async (...args) => {
   const run = als.getStore()?.run;
   const rule = (run?.slim ?? config.slim)?.tools[name];
   const off = rule?.off === true;
-  let result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: args });
+  let result = await span('tool', name, (s) => (off ? (s.set('off', true), rule.returns) : fn(...args)), { input: ownArgs(args) });
   if (off) return structuredClone(rule.returns);
   // After recording: the trace keeps the full result, so it can be replayed with other rules.
   if (run?.edit && !isStream(result)) result = run.edit(result);
-  return rule?.keep && !isStream(result) ? shorten(result, args, rule.keep) : result;
+  return rule?.keep && !isStream(result) ? shorten(result, ownArgs(args), rule.keep) : result;
 };
 export const step = (name, fn) => (...args) => span('step', name, () => fn(...args), { input: args });
 export const llm = (name, fn, opts = {}) => (...args) =>

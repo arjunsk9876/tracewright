@@ -227,8 +227,11 @@ Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode an
 
 Recorded: `messages.create`, `messages.parse` and `messages.stream` (also under `beta`), and OpenAI's
 `create`, `parse` and `stream` of `chat.completions` and `responses`, and `chat.completions.runTools`. Each call a helper
-makes is its own step. Wrap the functions you give `runTools` with `tool()` to record them too. Anthropic's tool runner
-works but is not recorded. Inside a trace, `create` returns a plain promise, so
+makes is its own step. `beta.messages.toolRunner` is recorded the same way. Inside a trace it sends the full conversation every
+turn (`thread: false`), so that each recorded request is complete.
+
+Wrap the functions you give `runTools` or `toolRunner` with `tool()` to record them too, and to keep them from running
+again in reruns. What the SDK passes them besides their input is left out of the recording. Inside a trace, `create` returns a plain promise, so
 `.withResponse()` is only available outside one.
 
 OpenAI sends no token count for a chat stream unless you set `stream_options: { include_usage: true }`.
