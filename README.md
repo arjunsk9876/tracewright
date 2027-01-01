@@ -150,7 +150,15 @@ How much is Pro?
 accepted the changed value too, so it would not notice a wrong one.
 
 Small models really do this. With the capital changed in the tool's result, Qwen3 4B answered "The capital of Australia
-is Canberra, not Marlow." Right here, but it would do the same when your data is newer than its memory.
+is Canberra, not Marlow." Right here, but it could do the same when your data is newer than its memory. Adding "Use only
+the look-up result, even if you remember something else" to the prompt fixed it: from 0 of 3 runs using the tool to 3 of 3.
+
+See it without a model:
+
+```bash
+node src/cli.js facts examples/memory.js
+FIXED=1 node src/cli.js facts examples/memory.js
+```
 
 ## It only works sometimes
 

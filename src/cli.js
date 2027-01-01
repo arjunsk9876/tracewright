@@ -341,7 +341,7 @@ async function runFacts(dir, [file], flags) {
     if (!found.length && !unsourced.length) console.log('  no number or name in this answer came from a tool, so there is nothing to change');
     console.log('');
   }
-  if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt');
+  if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt\nTo fix it, try telling the model: use only the tool\'s result, even if you remember something else');
   console.log(spentLine(report));
   if (report.stopped) console.log(`${report.stopped}, so not everything was tested`);
 }

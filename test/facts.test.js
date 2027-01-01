@@ -98,3 +98,14 @@ test('the facts command names ignored tools and weak checks', () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+test('the memory example ignores its tool until the prompt is fixed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const run = (env, name) => spawnSync(process.execPath, ['src/cli.js', 'facts', 'examples/memory.js', '--dir', join(dir, name)], { encoding: 'utf8', env: { ...process.env, ...env } }).stdout;
+  try {
+    assert.match(run({ FIXED: '' }, 'a'), /IGNORED   Canberra from look_up, changed to Marlow/);
+    assert.match(run({ FIXED: '1' }, 'b'), /used      Canberra from look_up, changed to Marlow: the answer followed in 3 of 3 runs\n\n/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
