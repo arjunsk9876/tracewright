@@ -68,7 +68,8 @@ shorn facts check.py
 > new. Wrap anything that sends, pays, writes or deletes with `@tool`, and list it in `freeze`. Reruns also make real model calls: they
 > stop after about $1, or what you set with `--max-cost`. Models without a known price are not capped. Only Claude prices are built in.
 
-To try it without an API key, run `shorn prune examples/agent.py` in a clone of this folder. The model in it is fake.
+To try it without an API key, clone the repository and run `shorn prune examples/agent.py` in this folder. The model in it is fake.
+`examples/ollama.py` uses a real one on your own machine, for free.
 
 ## Does it use its tools?
 
@@ -134,7 +135,7 @@ answers, save the baseline without them too: `shorn check check.py --save --dir 
 ## Status
 
 Early. Tested with the `anthropic` (2.25.0 and 0.125.0) and `openai` (3.77.0 and 1.109.1) packages against a local stand-in for their
-APIs, not yet with real replies. Only in the JavaScript version so far: `audit`, `slim`, `facts --fix`, `blame` and the viewer. Bedrock, Vertex and Google's
+APIs, and with a real local model (Qwen3 4B in Ollama). Not yet with replies from Claude or OpenAI. Only in the JavaScript version so far: `audit`, `slim`, `facts --fix`, `blame` and the viewer. Bedrock, Vertex and Google's
 Gemini are not recorded.
 
 MIT license.

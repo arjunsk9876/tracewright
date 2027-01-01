@@ -170,7 +170,8 @@ function candidates(answer, results, input) {
       edit: (v) => changeName(v, words, others),
     });
   }
-  return { list, unsourced };
+  // If the old value would still be there, as a key for example, an answer that has it proves nothing.
+  return { list: list.filter(({ old, edit }) => !results.some((s) => old(textOf(edit(s.output))))), unsourced };
 }
 
 const TRUST = 'What the tools return is newer than what you know. If they disagree, the tools are right: answer with what they say, and do not correct it.';

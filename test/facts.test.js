@@ -54,6 +54,11 @@ test('facts knows a number written with other decimals, or with a minus', async 
   assert.deepEqual([fell.facts[0].follows, seen.at(-1)], [2, { change: -57 }]);
 });
 
+test('facts does not blame a tool when a name is a key, which it cannot change', async () => {
+  const { facts: found } = await testing({ result: { Priya: 'billing', Tom: 'sales' }, say: (d) => `Ask the billing lead, ${Object.keys(d)[0]}.` });
+  assert.deepEqual(found, []);
+});
+
 test('facts leaves numbers from the question, times and versions alone, and lists numbers without a source', async () => {
   const r = await testing({ input: 'for 3 people?', result: '3 seats, v2.0, opens 9:30, 5-7 March', say: () => 'For 3 people at 9:30 on v2.0 it is 99.' });
   assert.deepEqual([r.facts, r.unsourced], [[], ['99']]);

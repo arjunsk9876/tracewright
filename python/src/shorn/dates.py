@@ -67,15 +67,16 @@ DAY_BEFORE = re.compile(r"[0-9](?:st|nd|rd|th)?(?: of)? $")
 
 def dates_in(text):
     """Every date in a text: [{at, raw, options, write}]. `options` has two entries when day and month could be either way round."""
-    found = []
+    found, taken = [], bytearray(len(text))
     for find, read, write in FORMS:
         for match in find.finditer(text):
             groups = match.groups()
             options = [o for o in read(groups) if 1 <= o["m"] <= 12 and (o["d"] is None or 1 <= o["d"] <= 31)]
-            if not options or any(match.start() < f["at"] + len(f["raw"]) and f["at"] < match.end() for f in found):
+            if not options or any(taken[match.start():match.end()]):
                 continue
             if options[0]["d"] is None and DAY_BEFORE.search(text[max(0, match.start() - 8):match.start()]):
                 continue  # the end of a range
+            taken[match.start():match.end()] = b"\1" * len(match[0])
             found.append({"at": match.start(), "raw": match[0], "options": options, "write": lambda to, w=write, g=groups: w(g, to)})
     return sorted(found, key=lambda f: f["at"])
 

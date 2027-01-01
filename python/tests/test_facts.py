@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -81,6 +82,12 @@ class Facts(unittest.TestCase):
         r = self.facts(Plan(24), lambda p: f"It is ${p.price}.")
         self.assertEqual([r["facts"], r["unsourced"]], [[], []])
         self.assertIn("returns a Plan", self.report["realTools"][0]["reason"])
+        self.assertEqual(self.facts({"Priya": "billing", "Tom": "sales"}, lambda d: f"Ask the billing lead, {next(iter(d))}.")["facts"], [], "a name that is a key")
+
+    def test_a_big_result_with_many_dates_is_quick(self):
+        start = time.process_time()
+        dates_in("Paid $12.50 on 5 January 2024. " * 3000)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_the_question_times_and_versions_are_left_alone(self):
         r = self.facts("3 seats, v2.0, opens 9:30, 5-7 March", lambda _: "For 3 people at 9:30 on v2.0 it is 99.", question="for 3 people?")

@@ -54,11 +54,13 @@ const real = ({ m, d }) => m >= 1 && m <= 12 && (d === undefined || (d >= 1 && d
 /** Every date in a text: [{ at, raw, options, write }]. `options` has two entries when day and month could be either way round. */
 export function datesIn(text) {
   const found = [];
+  const taken = new Uint8Array(text.length);
   for (const { find, read, write } of FORMS) {
     for (const match of text.matchAll(find)) {
       const options = read(match).filter(real);
       const end = match.index + match[0].length;
-      if (!options.length || found.some((f) => match.index < f.at + f.raw.length && f.at < end)) continue;
+      if (!options.length || taken.subarray(match.index, end).includes(1)) continue;
+      taken.fill(1, match.index, end);
       found.push({ at: match.index, raw: match[0], options, write: (to) => write(match, to) });
     }
   }

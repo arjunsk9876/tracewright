@@ -156,7 +156,8 @@ def _candidates(answer, results, question):
     texts = [answer, question, *fixed, *(text for _, text in sources)]
 
     def add(kind, value, changed, old, fresh, edit):
-        if not any(map(old, fixed)):  # else the old value would still be there
+        # If the old value would still be there, in an object or as a key, an answer that has it proves nothing.
+        if not any(map(old, fixed)) and not any(old(_text(edit(s["output"]))) for s in results if not s.get("lossy")):
             tools = list(dict.fromkeys(name for name, text in sources if old(text)))
             found.append(({"kind": kind, "value": value, "changedTo": changed, "tools": tools}, old, fresh, edit))
 
