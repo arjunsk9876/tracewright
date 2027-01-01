@@ -6,7 +6,9 @@ import { readSettings, costUnderPlans } from './plans.js';
 export const ID_RE = /^[\w.-]+$/;
 
 export function defaultDir() {
-  return process.env.TRACEWRIGHT_DIR || join(process.cwd(), '.tracewright');
+  if (process.env.SHORN_DIR) return process.env.SHORN_DIR;
+  const [dir, old] = ['.shorn', '.tracewright'].map((name) => join(process.cwd(), name));
+  return !existsSync(dir) && existsSync(old) ? old : dir; // shorn was called tracewright at first
 }
 
 const runsDir = (dir) => join(dir, 'runs');

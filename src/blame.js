@@ -14,7 +14,7 @@ import { createWatch, guardFrozen } from './real.js';
 
 function mustLoad(dir, id) {
   const run = loadRun(dir, id);
-  if (!run) throw new Error(`tracewright: run not found: ${id}`);
+  if (!run) throw new Error(`shorn: run not found: ${id}`);
   return run;
 }
 

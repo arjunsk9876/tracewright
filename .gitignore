@@ -1,4 +1,5 @@
 node_modules/
+.shorn/
 .tracewright/
 .DS_Store
 examples/*.baseline.json

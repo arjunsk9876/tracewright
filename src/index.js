@@ -35,7 +35,7 @@ export function configure(options = {}) {
 }
 
 /**
- * Shorten tool results, or switch tools off, from now on, inside and outside traces, by the rules `tracewright slim` saved.
+ * Shorten tool results, or switch tools off, from now on, inside and outside traces, by the rules `shorn slim` saved.
  * Takes the file's path or URL, or the rules themselves. null turns it off.
  */
 export function useSlim(rules) {
@@ -333,7 +333,7 @@ export async function trace(name, fn, opts = {}) {
   let prev = null;
   if (opts.replay) {
     prev = typeof opts.replay === 'string' ? loadRun(dir, opts.replay) : opts.replay;
-    if (!prev) throw new Error(`tracewright: cannot replay unknown run "${opts.replay}"`);
+    if (!prev) throw new Error(`shorn: cannot replay unknown run "${opts.replay}"`);
     replay = {
       spans: prev.spans,
       bySeq: new Map(prev.spans.map((s) => [s.seq, s])),

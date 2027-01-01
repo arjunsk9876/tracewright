@@ -1,10 +1,14 @@
 /** Your LLM plans and custom prices, kept in one user-level file (never in the project). */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { totalTokens } from './usage.js';
 
-export const configPath = () => process.env.TRACEWRIGHT_CONFIG || join(homedir(), '.tracewright', 'config.json');
+export function configPath() {
+  if (process.env.SHORN_CONFIG) return process.env.SHORN_CONFIG;
+  const [file, old] = ['.shorn', '.tracewright'].map((name) => join(homedir(), name, 'config.json'));
+  return !existsSync(file) && existsSync(old) ? old : file; // shorn was called tracewright at first
+}
 
 export function readSettings() {
   let data = {};
@@ -12,7 +16,7 @@ export function readSettings() {
     data = JSON.parse(readFileSync(configPath(), 'utf8'));
   } catch (err) {
     // A broken file must not break the traced agent.
-    if (err.code !== 'ENOENT') console.warn(`tracewright: ignoring ${configPath()}: ${err.message}`);
+    if (err.code !== 'ENOENT') console.warn(`shorn: ignoring ${configPath()}: ${err.message}`);
   }
   return { plans: data?.plans ?? {}, prices: data?.prices ?? {} };
 }

@@ -32,14 +32,14 @@ def wrap(client):
     lib = _library(http)
     if not lib:
         raise TypeError(f"wrap() takes a client of the anthropic or openai package, not {type(client).__name__}")
-    if getattr(http, "_tracewright", False):
+    if getattr(http, "_shorn", False):
         return client
     sync, asynchronous = _transports(lib)
     if isinstance(http, lib.AsyncClient):
         recording = lib.AsyncClient(transport=asynchronous(http), timeout=http.timeout)
     else:
         recording = lib.Client(transport=sync(http), timeout=http.timeout)
-    recording._tracewright = True
+    recording._shorn = True
     return recording if http is client else client.with_options(http_client=recording)
 
 

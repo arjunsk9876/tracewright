@@ -11,7 +11,7 @@ import { unwrapped } from '../src/real.js';
 import { loadRun } from '../src/store.js';
 
 const inTemp = async (work) => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   try {
     await work(dir);
   } finally {

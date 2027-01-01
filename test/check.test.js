@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check, tool, trace, wrap } from '../src/index.js';
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'tracewright-'));
+const tmp = () => mkdtempSync(join(tmpdir(), 'shorn-'));
 const pass = (out) => out === 'right';
 /** An agent that gives these results in order, then keeps repeating the last one. */
 const script = (results) => async () => ((results.length > 1 ? results.shift() : results[0]) ? 'right' : 'wrong');

@@ -61,14 +61,18 @@ HAIKU_5_5_LONG = _p(0.5, 2.5, 0.05)  # when the whole prompt is over 100k tokens
 
 
 def own_prices():
-    """Prices set with `tracewright plan price` in the JavaScript version, or by hand in the same file."""
-    path = Path(os.environ.get("TRACEWRIGHT_CONFIG") or Path.home() / ".tracewright" / "config.json")
+    """Prices set with `shorn plan price` in the JavaScript version, or by hand in the same file."""
+    path, old = Path.home() / ".shorn" / "config.json", Path.home() / ".tracewright" / "config.json"
+    if os.environ.get("SHORN_CONFIG"):
+        path = Path(os.environ["SHORN_CONFIG"])
+    elif old.exists() and not path.exists():
+        path = old  # shorn was called tracewright at first
     try:
         return json.loads(path.read_text(encoding="utf-8")).get("prices") or {}
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, AttributeError) as err:
-        print(f"tracewright: ignoring {path}: {err}", file=sys.stderr)  # must not break the traced agent
+        print(f"shorn: ignoring {path}: {err}", file=sys.stderr)  # must not break the traced agent
         return {}
 
 

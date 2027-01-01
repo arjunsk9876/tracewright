@@ -54,7 +54,7 @@ export const freeze = [];
 
 const OWN = {
   '@anthropic-ai/sdk': `import Anthropic from '@anthropic-ai/sdk';
-import { tool, wrap } from 'tracewright';
+import { tool, wrap } from 'shorn';
 
 const client = wrap(new Anthropic());
 const lookUp = tool('look_up', async (question) => '${TODO} what your tool finds');
@@ -70,7 +70,7 @@ export async function agent(question) {
 }
 `,
   openai: `import OpenAI from 'openai';
-import { tool, wrap } from 'tracewright';
+import { tool, wrap } from 'shorn';
 
 const client = wrap(new OpenAI());
 const lookUp = tool('look_up', async (question) => '${TODO} what your tool finds');
@@ -86,7 +86,7 @@ export async function agent(question) {
 `,
   ...Object.fromEntries([['@ai-sdk/openai', 'createOpenAI', 'openai'], ['@ai-sdk/anthropic', 'createAnthropic', 'anthropic']].map(([name, create, provider]) => [name, `import { ${create} } from '${name}';
 import { generateText } from 'ai';
-import { recordFetch, tool } from 'tracewright';
+import { recordFetch, tool } from 'shorn';
 
 const ${provider} = ${create}({ fetch: recordFetch() });
 const lookUp = tool('look_up', async (question) => '${TODO} what your tool finds');
@@ -134,7 +134,7 @@ export function init({ cwd = process.cwd(), agentFile } = {}) {
   if (!agentFile) {
     const installed = { ...pkg.dependencies, ...pkg.devDependencies };
     const sdk = Object.keys(OWN).find((name) => installed[name]);
-    if (!sdk) throw new Error('which file has your agent?  tracewright init <agent.js>\n(with @anthropic-ai/sdk, openai, @ai-sdk/openai or @ai-sdk/anthropic in package.json, plain "init" writes a small agent to start from)');
+    if (!sdk) throw new Error('which file has your agent?  shorn init <agent.js>\n(with @anthropic-ai/sdk, openai, @ai-sdk/openai or @ai-sdk/anthropic in package.json, plain "init" writes a small agent to start from)');
     write(`${OWN[sdk]}\n${EXPECTED}${FREEZE}`);
     return { file };
   }
@@ -155,5 +155,5 @@ export const agent = (question) => run(question);
 
 ${EXPECTED}${FREEZE}`);
   const aiSdk = AI_SDK.test(withoutComments(source));
-  return { file, agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source, aiSdk), aiSdk, commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]tracewright['"]/.test(withoutComments(source)) };
+  return { file, agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source, aiSdk), aiSdk, commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]shorn['"]/.test(withoutComments(source)) };
 }

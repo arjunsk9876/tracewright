@@ -201,7 +201,7 @@ export async function facts(agent, {
   let stopped;
   for (const id of runs) {
     const base = loadRun(dir, id);
-    if (!base) throw new Error(`tracewright: run not found: ${id}`);
+    if (!base) throw new Error(`shorn: run not found: ${id}`);
     const input = base.meta?.input;
     const result = { input, facts: [], unsourced: [] };
     inputs.push(result);

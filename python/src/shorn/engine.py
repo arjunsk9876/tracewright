@@ -25,7 +25,7 @@ class Place(NamedTuple):
     kind: str | None
 
 
-_here = ContextVar("tracewright", default=None)
+_here = ContextVar("shorn", default=None)
 _shared = None  # where steps in threads that the agent started belong, while a test or a recording runs
 
 

@@ -4,7 +4,7 @@ The details behind the [README](../README.md).
 
 ## Init
 
-`tracewright init <agent.js>` writes `check.js` (`check.mjs` in a CommonJS project) in the current folder, and never
+`shorn init <agent.js>` writes `check.js` (`check.mjs` in a CommonJS project) in the current folder, and never
 overwrites one. If your file exports several things it prefers names like `agent`, `run` and `ask`, and tells you the others.
 Without a file, and with `@anthropic-ai/sdk`, `openai`, `@ai-sdk/openai` or `@ai-sdk/anthropic` in your `package.json`, it
 writes a small agent to start from. If your file uses the Vercel AI SDK, its advice is for that library.
@@ -66,7 +66,7 @@ these tools ran for real, not from the recording:
   search  6 times in 6 runs: called with something new
     recorded  [{"query":"pro plan","at":1767225600000}]
     now       [{"query":"pro plan","at":1767225612345}]
-    see one:  tracewright show r-...
+    see one:  shorn show r-...
 If one of them sends, saves or changes something, list it in freeze.
 ```
 
@@ -185,7 +185,7 @@ as the new baseline.
 **Everything runs for real**, tools included, because any part may have changed. That is different from `flaky`,
 where tools answer from the recording. Tools in `freeze` never run: they answer from your latest recording of that
 input, or with `null` if there is none. A CI machine has no recordings, so if your agent needs those answers, save
-the baseline without them too: `npx tracewright check check.js --save --dir "$(mktemp -d)"`.
+the baseline without them too: `npx shorn check check.js --save --dir "$(mktemp -d)"`.
 
 **Luck.** An input that passes less often than before is run again, twice as many times, and judged on those runs
 alone, with the 5% rule from `flaky`. Only a drop too big to be luck fails straight away. The totals over all
@@ -210,7 +210,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci
-      - run: npx tracewright check check.js --max-cost 0.50
+      - run: npx shorn check check.js --max-cost 0.50
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -236,7 +236,7 @@ Reruns made by `prune`, `slim`, `facts`, `flaky`, `check` and `blame` are hidden
 Claude models are priced automatically from Anthropic's list prices. For others, add a price once:
 
 ```bash
-npx tracewright plan price my-model 3 15     # USD per 1M input / output tokens
+npx shorn plan price my-model 3 15     # USD per 1M input / output tokens
 ```
 
 With `wrap(client)`, how each call is billed is read from the client's credential: an API key means pay per
@@ -244,12 +244,12 @@ token (only its prefix is checked, the key is never stored). Sign-in tokens can 
 account or a plan, so those count as pay per token unless you say otherwise. You can also set a budget:
 
 ```bash
-npx tracewright plan set anthropic api --budget 20          # shows when you are over
-npx tracewright plan set openai subscription --monthly 20   # shown as covered by the plan
-npx tracewright plan                                        # this month's use
+npx shorn plan set anthropic api --budget 20          # shows when you are over
+npx shorn plan set openai subscription --monthly 20   # shown as covered by the plan
+npx shorn plan                                        # this month's use
 ```
 
-Settings live in `~/.tracewright/config.json`. Nothing is read from your provider accounts.
+Settings live in `~/.shorn/config.json`. Nothing is read from your provider accounts.
 A chat subscription does not pay for API-key calls: use `subscription` only for agents that run on the plan itself.
 Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode and regional pricing are not applied.
 
@@ -291,7 +291,7 @@ Checked against `@anthropic-ai/sdk` 1.25.0, `openai` 7.83.0, and `ai` 7.1.23 wit
 ## Instrument your agent
 
 ```js
-import { configure, trace, llm, tool, span } from 'tracewright';
+import { configure, trace, llm, tool, span } from 'shorn';
 
 configure({ prices: { 'my-model': { input: 3, output: 15 } } }); // USD per 1M tokens, optional
 
@@ -314,7 +314,7 @@ billed at the `input` price.
 ### Streaming
 
 If a wrapped call returns an async iterable (an SDK stream, an async generator), iterate it as usual:
-tracewright records the chunks, text and usage as they pass. A stream you stop reading early is marked
+shorn records the chunks, text and usage as they pass. A stream you stop reading early is marked
 partial. OpenAI only reports usage on streams if you ask (`stream_options: { include_usage: true }`).
 Outside a `trace()` every wrapper is a plain passthrough, so instrumented code is safe to ship.
 
@@ -352,8 +352,8 @@ calls with no recorded input, always run live here.
 
 ## Storage
 
-One JSONL file per run in `./.tracewright/runs/` (override with `TRACEWRIGHT_DIR` or `--dir`). Plain text, greppable, easy to commit as a fixture.
+One JSONL file per run in `./.shorn/runs/` (override with `SHORN_DIR` or `--dir`). Plain text, greppable, easy to commit as a fixture.
 
-Inputs and outputs are stored as-is, so traces can contain prompts and secrets. `.tracewright/` is git-ignored by default in this repo; keep it that way.
+Inputs and outputs are stored as-is, so traces can contain prompts and secrets. `.shorn/` is git-ignored by default in this repo; keep it that way.
 
 The viewer binds to 127.0.0.1 only and rejects non-loopback `Host` headers.

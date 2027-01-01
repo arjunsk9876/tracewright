@@ -1,4 +1,4 @@
-// An agent whose answer goes wrong, and tracewright finding which step did it. No API keys needed.
+// An agent whose answer goes wrong, and shorn finding which step did it. No API keys needed.
 import { trace, tool, llm, blame } from '../src/index.js';
 
 let docsAreStale = false;

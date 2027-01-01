@@ -74,14 +74,14 @@ export function shorten(value, args, keep) {
 const validRule = (r) => (r?.off === true ? Object.hasOwn(r, 'returns') : Number.isInteger(r?.keep) && r.keep > 0);
 
 /**
- * Rules are { tools: { [name]: rule } }, as saved by `tracewright slim`. A rule is { keep: 30 }, or
+ * Rules are { tools: { [name]: rule } }, as saved by `shorn slim`. A rule is { keep: 30 }, or
  * { off: true, returns: '' } for a tool that no longer runs and returns that value instead.
  */
 export function readRules(source) {
   const rules = typeof source === 'string' || source instanceof URL ? JSON.parse(readFileSync(source, 'utf8')) : source;
   const tools = rules?.tools;
   if (!tools || typeof tools !== 'object' || !Object.values(tools).every(validRule)) {
-    throw new Error('tracewright: slim rules must look like { "tools": { "search": { "keep": 30 }, "news": { "off": true, "returns": "" } } }');
+    throw new Error('shorn: slim rules must look like { "tools": { "search": { "keep": 30 }, "news": { "off": true, "returns": "" } } }');
   }
   return rules;
 }
@@ -101,7 +101,7 @@ export async function slim(agent, {
   const prices = priceList();
   const cases = runs.map((id) => {
     const base = loadRun(dir, id);
-    if (!base) throw new Error(`tracewright: run not found: ${id}`);
+    if (!base) throw new Error(`shorn: run not found: ${id}`);
     return { base, attempt: rerunner(agent, base, { pass, dir, tries: 1, freeze, label: 'slim', meter }) };
   });
   const rules = { tools: {} };

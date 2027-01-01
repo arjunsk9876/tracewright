@@ -65,7 +65,7 @@ test('OpenAI helpers are recorded call by call, and replay without calling the A
       ['llm chat.completions.create', 'tool price', 'llm chat.completions.create']],
     responses: [() => client.responses.stream({ input: 'q' }).finalText(), '$24', ['llm responses.create']],
   };
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   try {
     for (const [name, [run, expected, steps]] of Object.entries(cases)) {
       let id;
@@ -142,7 +142,7 @@ test('Anthropic\'s tool runner is recorded request by request, streamed or not',
   const price = tool('price', async () => (ran++, '$24'));
   const client = wrap(fakeAnthropic(api));
   const ask = (model, stream) => client.beta.messages.toolRunner({ model, stream, messages: [{ role: 'user', content: 'q' }], tools: [{ run: price }] });
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   try {
     for (const stream of [false, true]) {
       const run = () => ask('m', stream);
@@ -185,7 +185,7 @@ test('a message thread is recorded with the whole conversation in each request',
     await thread.send('one');
     return (await thread.send('two')).text;
   };
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   try {
     await talk();
     assert.deepEqual(sent.splice(0), [1, 1], 'outside a trace nothing is changed');
@@ -201,7 +201,7 @@ test('a message thread is recorded with the whole conversation in each request',
 });
 
 test('a call that was retried replays as the try that worked, and later steps still line up', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   let calls = 0;
   let ran = 0;
   const model = llm('m', async (q) => {
@@ -232,7 +232,7 @@ test('a call that was retried replays as the try that worked, and later steps st
 });
 
 test('a tool is found in the recording although a tool loop passes it changing extras', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   let ran = 0;
   const look = tool('look', async (...args) => (ran++, args.length));
   const agent = () => look({ q: 1 }, { controller: new AbortController(), id: Math.random() });

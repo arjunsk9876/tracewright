@@ -12,7 +12,7 @@ import { costOf } from '../src/usage.js';
 import { costUnderPlans } from '../src/plans.js';
 import { createServer } from '../src/server.js';
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'tracewright-'));
+const tmp = () => mkdtempSync(join(tmpdir(), 'shorn-'));
 
 test('records nested spans with usage and cost', async () => {
   const dir = tmp();

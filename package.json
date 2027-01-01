@@ -1,5 +1,5 @@
 {
-  "name": "tracewright",
+  "name": "shorn",
   "version": "0.1.0",
   "description": "Find out which steps your LLM agent does not need, and which one makes it fail, by rerunning it.",
   "keywords": [
@@ -20,18 +20,18 @@
   ],
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/arjunsk9876/tracewright#readme",
+  "homepage": "https://github.com/arjunsk9876/shorn#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/arjunsk9876/tracewright.git"
+    "url": "git+https://github.com/arjunsk9876/shorn.git"
   },
-  "bugs": "https://github.com/arjunsk9876/tracewright/issues",
+  "bugs": "https://github.com/arjunsk9876/shorn/issues",
   "main": "./src/index.js",
   "exports": {
     ".": "./src/index.js"
   },
   "bin": {
-    "tracewright": "src/cli.js"
+    "shorn": "src/cli.js"
   },
   "files": [
     "src",
@@ -41,7 +41,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "TRACEWRIGHT_CONFIG=test/.no-config.json node --test test/*.test.js",
+    "test": "SHORN_CONFIG=test/.no-config.json node --test test/*.test.js",
     "demo": "node examples/demo.js",
     "ui": "node src/cli.js ui",
     "prepublishOnly": "npm test"

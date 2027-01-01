@@ -6,13 +6,13 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { exportsOf } from '../src/init.js';
 
-/** A new project with these files, where tracewright is installed. */
+/** A new project with these files, where shorn is installed. */
 function project(files, fn) {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const run = (...args) => spawnSync(process.execPath, [resolve('src/cli.js'), ...args], { cwd: dir, encoding: 'utf8' });
   try {
     mkdirSync(join(dir, 'node_modules'));
-    symlinkSync(resolve('.'), join(dir, 'node_modules/tracewright'), 'dir');
+    symlinkSync(resolve('.'), join(dir, 'node_modules/shorn'), 'dir');
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), typeof text === 'string' ? text : JSON.stringify(text));
     fn(run, dir);
   } finally {
@@ -43,13 +43,13 @@ test('init writes a check file that works once its TODOs are filled in', () => {
     ['module', 'check.js', 'export default async (q) => look(q);', 'the default export'],
     [undefined, 'check.mjs', 'module.exports = { run: async (q) => look(q) };', 'run\\(\\)'],
   ]) {
-    const get = type ? "import { tool } from 'tracewright';" : "const tool = (n, f) => async (q) => (await import('tracewright')).tool(n, f)(q);";
+    const get = type ? "import { tool } from 'shorn';" : "const tool = (n, f) => async (q) => (await import('shorn')).tool(n, f)(q);";
     project({ 'package.json': { type }, 'bot.js': `${get}\nconst look = tool('look', async () => 'Pro is $24.');\n${source}` }, (run, dir) => {
       const first = run('init', 'bot.js');
       assert.match(first.stdout, new RegExp(`^wrote ${file}, using ${name} from bot\\.js`), first.stderr);
       const early = run('audit', file);
       assert.match(early.stderr, /still has TODO/);
-      assert.ok(!readdirSync(dir).includes('.tracewright'), 'nothing was run');
+      assert.ok(!readdirSync(dir).includes('.shorn'), 'nothing was run');
       fill(dir, file);
       assert.match(run('audit', file).stdout, /reliable    3 of 3 runs passed/);
       assert.match(run('init', 'bot.js').stderr, /already exists, so nothing was written/);
@@ -72,10 +72,10 @@ test('init knows the Vercel AI SDK, where the client is a provider', () => {
   };
   const made = shown("import { createOpenAI } from '@ai-sdk/openai';\nconst openai = createOpenAI({});");
   assert.match(made, /bot\.js:2  const openai = createOpenAI\(\{\}\);\n/);
-  assert.match(made, /import \{ recordFetch, tool as record \} from 'tracewright'/);
+  assert.match(made, /import \{ recordFetch, tool as record \} from 'shorn'/);
   assert.doesNotMatch(made, /wrap\(/);
   assert.match(shown("import { openai } from '@ai-sdk/openai';"), /bot\.js:1  import \{ openai \}/);
-  assert.doesNotMatch(shown("import { createOpenAI } from '@ai-sdk/openai';\nimport { recordFetch } from 'tracewright';\nconst openai = createOpenAI({ fetch: recordFetch() });"), /let tracewright see/);
+  assert.doesNotMatch(shown("import { createOpenAI } from '@ai-sdk/openai';\nimport { recordFetch } from 'shorn';\nconst openai = createOpenAI({ fetch: recordFetch() });"), /let shorn see/);
 });
 
 test('record says so when it saw no model call', () => {

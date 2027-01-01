@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-os.environ["TRACEWRIGHT_CONFIG"] = str(Path(__file__).parent / "no-config.json")
+os.environ["SHORN_CONFIG"] = str(Path(__file__).parent / "no-config.json")
 try:
     import anthropic
     import openai
@@ -14,10 +14,10 @@ except ImportError:
     raise unittest.SkipTest("needs the anthropic and openai packages")
 
 from server import Server
-from tracewright import prune, tool, trace, wrap
-from tracewright.experiments import call
-from tracewright.store import load_run
-from tracewright.watch import unwrapped
+from shorn import prune, tool, trace, wrap
+from shorn.experiments import call
+from shorn.store import load_run
+from shorn.watch import unwrapped
 
 SCHEMA = {"type": "object", "properties": {"q": {"type": "string"}}}
 CLAUDE = {"model": "claude-haiku-4-5", "max_tokens": 99, "tools": [{"name": "look_up", "description": "d", "input_schema": SCHEMA}]}

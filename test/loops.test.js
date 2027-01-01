@@ -8,7 +8,7 @@ import { trace, tool, wrap, blame, flaky, prune } from '../src/index.js';
 import { loadRun } from '../src/store.js';
 import { diffRuns } from '../src/diff.js';
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'tracewright-'));
+const tmp = () => mkdtempSync(join(tmpdir(), 'shorn-'));
 
 /**
  * A tool loop in the OpenAI format. `decide(seen)` plays the model: it gets the tool results so far as

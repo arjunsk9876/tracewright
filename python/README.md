@@ -1,9 +1,9 @@
-# tracewright for Python
+# shorn for Python
 
-Find out which steps your LLM agent doesn't need. tracewright changes one step, runs the agent again, and checks whether
+Find out which steps your LLM agent doesn't need. shorn changes one step, runs the agent again, and checks whether
 the answer is still right.
 
-This is a smaller sibling of the [JavaScript version](https://github.com/arjunsk9876/tracewright). It runs on your machine: no account, no
+This is a smaller sibling of the [JavaScript version](https://github.com/arjunsk9876/shorn). It runs on your machine: no account, no
 dependencies, no telemetry. Needs Python 3.10 or newer.
 
 | Question | Command |
@@ -15,17 +15,17 @@ dependencies, no telemetry. Needs Python 3.10 or newer.
 ## Use it on your agent
 
 ```bash
-pip install "git+https://github.com/arjunsk9876/tracewright#subdirectory=python"
+pip install "git+https://github.com/arjunsk9876/shorn#subdirectory=python"
 ```
 
-It is not on PyPI. The package called `tracewright` there is another project.
+It is not on PyPI yet.
 
 Write a check file: some inputs, your agent, and how to tell a good answer.
 
 ```python
 # check.py
 from anthropic import Anthropic
-from tracewright import tool, wrap
+from shorn import tool, wrap
 
 client = wrap(Anthropic())          # records every model call. OpenAI() works too, and so do the async clients
 
@@ -56,16 +56,16 @@ freeze = ["send_email"]             # optional: tools that must never run during
 ```
 
 ```bash
-tracewright record check.py         # run it once per input
-tracewright prune check.py
-tracewright flaky check.py
+shorn record check.py         # run it once per input
+shorn prune check.py
+shorn flaky check.py
 ```
 
 > **Reruns can execute your tools.** They answer from the recording when they can, but run for real when the agent asks for something
 > new. Wrap anything that sends, pays, writes or deletes with `@tool`, and list it in `freeze`. Reruns also make real model calls: they
 > stop after about $1, or what you set with `--max-cost`. Models without a known price are not capped. Only Claude prices are built in.
 
-To try it without an API key, run `tracewright prune examples/agent.py` in a clone of this folder. The model in it is fake.
+To try it without an API key, run `shorn prune examples/agent.py` in a clone of this folder. The model in it is fake.
 
 ## Good to know
 
@@ -73,12 +73,12 @@ To try it without an API key, run `tracewright prune examples/agent.py` in a clo
   object, so such a tool runs for real in every test, and the command tells you. Tuples come back as lists.
 - **Other libraries:** `wrap()` also takes an `httpx` client, for libraries that let you pass one. For anything else, put `@llm` on a
   function of yours that calls the model and returns plain data.
-- **Set a price** for other models in `~/.tracewright/config.json`, in USD per 1M tokens:
+- **Set a price** for other models in `~/.shorn/config.json`, in USD per 1M tokens:
   `{ "prices": { "my-model": { "input": 3, "output": 15 } } }`
 - **In your own code:** `with trace("support") as run:` records a run, and `trace("support", replay=run.id)` gives the results back.
   Outside a run, `wrap()` and `@tool` change nothing.
-- **Run files are the same** as in the JavaScript version, so its viewer shows them: `tracewright ui`.
-- Runs are kept in `./.tracewright/`. They contain your prompts and results as they are, secrets included, so add that folder to your
+- **Run files are the same** as in the JavaScript version, so its viewer shows them: `shorn ui`.
+- Runs are kept in `./.shorn/`. They contain your prompts and results as they are, secrets included, so add that folder to your
   `.gitignore`.
 
 ## Status

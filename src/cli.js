@@ -18,40 +18,40 @@ import { createServer } from './server.js';
 import { average } from './waste.js';
 import { unwrapped } from './real.js';
 
-const USAGE = `tracewright: local debugger for LLM agent runs
+const USAGE = `shorn: local debugger for LLM agent runs
 
-  tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
-  tracewright record <check.js> [input...]               run your agent once per input
-  tracewright init [agent.js]                            write a check file for your agent
-  tracewright audit <check.js> [options]                 start here: runs flaky, facts and slim, says what to do
+  shorn ui [--dir <path>] [--port <n>] [--open]   start the viewer
+  shorn record <check.js> [input...]               run your agent once per input
+  shorn init [agent.js]                            write a check file for your agent
+  shorn audit <check.js> [options]                 start here: runs flaky, facts and slim, says what to do
       --times <n>       runs per input (default 3)       --run, --max-cost, --json as below
-  tracewright prune <check.js> [options]                 what can your agent do without?
+  shorn prune <check.js> [options]                 what can your agent do without?
       --models <a,b>    also try these cheaper models    --run <id>        only this run (repeatable)
       --tries <n>       passes required in a row         --max-cost <usd>  stop spending here (default 1)
       --no-trim         skip trimming big results        --json            print the full report
       --confirm <n>     fresh runs per input at the end, to check the cuts together (default 3, 0 = off)
-  tracewright slim <check.js> [options]                  shorten tool results, if it still passes
+  shorn slim <check.js> [options]                  shorten tool results, if it still passes
       --off             also switch off tools it does not need
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
-  tracewright flaky <check.js> [options]                 how often does it pass, and which step fails?
+  shorn flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
-  tracewright facts <check.js> [options]                 does it use its tools, or answer from memory?
+  shorn facts <check.js> [options]                 does it use its tools, or answer from memory?
       --fix             if it ignores a tool, look for an instruction that helps
       --times <n>       runs per number (default 3)      --run, --max-cost, --json as above
-  tracewright check <check.js> [options]                 did it get worse? exits 1 if so
+  shorn check <check.js> [options]                 did it get worse? exits 1 if so
       --save            make these results the new baseline
       --times <n>       runs per input (default 5)       --max-cost, --json as above
-  tracewright blame <check.js> <goodRun> <badRun>        which step broke it?
-  tracewright ls [--all] [--dir <path>]                  list recorded runs
-  tracewright show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
-  tracewright search <text> [--dir <path>]               find steps mentioning text
-  tracewright plan                                       your LLM plans and this month's use
-  tracewright plan set <provider> subscription|api [--name <n>] [--monthly <usd>] [--budget <usd>]
-  tracewright plan rm <provider>
-  tracewright plan price <model> <input> <output>        USD per 1M tokens
-  tracewright diff <runA> <runB> [--dir <path>]          compare two runs
+  shorn blame <check.js> <goodRun> <badRun>        which step broke it?
+  shorn ls [--all] [--dir <path>]                  list recorded runs
+  shorn show [run] [--step <n>] [--dir <path>]     timeline of a run (default: latest)
+  shorn search <text> [--dir <path>]               find steps mentioning text
+  shorn plan                                       your LLM plans and this month's use
+  shorn plan set <provider> subscription|api [--name <n>] [--monthly <usd>] [--budget <usd>]
+  shorn plan rm <provider>
+  shorn plan price <model> <input> <output>        USD per 1M tokens
+  shorn diff <runA> <runB> [--dir <path>]          compare two runs
 
-Traces live in ./.tracewright (override with --dir or TRACEWRIGHT_DIR).`;
+Traces live in ./.shorn (override with --dir or SHORN_DIR).`;
 
 function parse(argv) {
   const flags = {};
@@ -162,7 +162,7 @@ function plan(dir, [action, ...args], flags) {
 
   const used = monthUsage(loadRuns(dir));
   const providers = [...new Set([...Object.keys(settings.plans), ...Object.keys(used)])];
-  if (!providers.length) return console.log('no plans yet, e.g.: tracewright plan set anthropic api --budget 20');
+  if (!providers.length) return console.log('no plans yet, e.g.: shorn plan set anthropic api --budget 20');
   console.log(`this month, runs in ${dir}\n`);
   for (const name of providers) {
     const p = settings.plans[name];
@@ -230,7 +230,7 @@ async function runsFor(dir, check, file, flags) {
   if (latest.size) return { runs: [...latest.values()], maxCost };
   // Recording runs every tool for real, so never do that unasked when some of them must not run.
   if (check.freeze?.length) {
-    throw new Error(`no recorded runs for "${check.name}". Recording runs its frozen tools (${check.freeze.join(', ')}) for real, so do that yourself:  tracewright record ${file}`);
+    throw new Error(`no recorded runs for "${check.name}". Recording runs its frozen tools (${check.freeze.join(', ')}) for real, so do that yourself:  shorn record ${file}`);
   }
   const say = flags.json ? console.error : console.log;
   say(`no recorded runs for "${check.name}" yet, recording each input once`);
@@ -268,7 +268,7 @@ function printReal({ realTools = [], unwrapped: loose = [] }) {
       const [was, now] = differing(t.recorded, t.input);
       console.log(`    recorded  ${was}\n    now       ${now}`);
     }
-    console.log(`    see one:  tracewright show ${t.example}`);
+    console.log(`    see one:  shorn show ${t.example}`);
   }
   if (realTools.length) console.log('If one of them sends, saves or changes something, list it in freeze.');
   if (loose.length) console.log(`\n${looseLine(loose)}`);
@@ -297,7 +297,7 @@ function printUse({ tokens, repeats, before, moreTokens }, total, indent) {
   }
   if (repeats) {
     console.log(`${indent}${repeats.runs} of ${total} runs repeated a tool call and got the same result: ${clean(repeats.tools.join(', '))}`);
-    console.log(`${indent}  see one:  tracewright show ${repeats.example}`);
+    console.log(`${indent}  see one:  shorn show ${repeats.example}`);
   }
 }
 
@@ -334,7 +334,7 @@ async function runFlaky(dir, [file], flags) {
     printUse({ tokens: result.tokens, repeats: result.repeats }, total, '  ');
     if (found?.culprit) printCulprit(found.culprit, '  ');
     else if (found) console.log(`  no culprit: ${found.reason}`);
-    if (failed.length) console.log(`  see a failure:  tracewright show ${failed[0]}`);
+    if (failed.length) console.log(`  see a failure:  shorn show ${failed[0]}`);
   }
   console.log(`\n${spentLine(report)}`);
   if (report.stopped) console.log(report.stopped);
@@ -375,7 +375,7 @@ async function runFacts(dir, [file], flags) {
         f.ignores ? `the answer still said ${f.value} in ${f.ignores} of ${total} runs`
         : f.follows ? `the answer followed in ${f.follows} of ${total} runs`
         : 'no run gave a clear answer'}`);
-      if (f.example) console.log(`            see one:  tracewright show ${f.example}`);
+      if (f.example) console.log(`            see one:  shorn show ${f.example}`);
       if (f.accepted) console.log(`  WEAK TEST  pass() also accepts ${f.changedTo}, so it would not notice a wrong ${f.kind}`);
     }
     if (unsourced.length) console.log(`  no source  ${unsourced.join(', ')}: in no tool result, so worked out or made up`);
@@ -384,7 +384,7 @@ async function runFacts(dir, [file], flags) {
   }
   if (ignored) console.log('IGNORED means it came from somewhere else: the model\'s memory, or your prompt');
   if (report.fix) printFix(report.fix);
-  else if (ignored && !flags.fix) console.log(`to look for an instruction that helps:  tracewright facts ${file} --fix`);
+  else if (ignored && !flags.fix) console.log(`to look for an instruction that helps:  shorn facts ${file} --fix`);
   console.log(spentLine(report));
   if (report.stopped) console.log(`${report.stopped}, so not everything was tested`);
   printReal(report);
@@ -435,7 +435,7 @@ async function runSlim(dir, [file], flags) {
   if (report.ok && switchedOff.length) {
     console.log(`\nwith this file these tools no longer run: ${switchedOff.join(', ')}\nIf one of them saves, sends or changes anything, list it in freeze and run this again.`);
   }
-  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'tracewright'`);
+  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'shorn'`);
   else if (report.reason) console.log(report.reason);
   else if (report.stopped) console.log(`${report.stopped}, nothing saved`);
   else if (after.passed < before.passed) console.log('it passed less often than before, so nothing was saved. If that looks like luck, use a higher --times');
@@ -453,7 +453,7 @@ async function runCheck(dir, [file], flags) {
   const known = new Set(baseline?.map((r) => JSON.stringify(r.input ?? null)));
   // A build that quietly made its own baseline would always pass.
   if (process.env.CI && !flags.save && inputs.some((i) => !known.has(JSON.stringify(i ?? null)))) {
-    throw new Error(`${baseline ? `${shown} is missing some inputs` : `no baseline at ${shown}`}: run  tracewright check ${file}  on your machine and commit that file`);
+    throw new Error(`${baseline ? `${shown} is missing some inputs` : `no baseline at ${shown}`}: run  shorn check ${file}  on your machine and commit that file`);
   }
   const say = flags.json ? () => {} : console.log;
   const recordings = recordingsOf(dir, mod);
@@ -481,7 +481,7 @@ async function runCheck(dir, [file], flags) {
     if (change === 'unclear' && passed / total < before.passed / before.total) console.log('       lower, but could be luck');
     if (change === 'new' && !passed) console.log('       never passes, so check cannot notice it getting worse');
     printUse(result, total, '       ');
-    if (failed.length) console.log(`       see a failure:  tracewright show ${failed[0]}`);
+    if (failed.length) console.log(`       see a failure:  shorn show ${failed[0]}`);
   }
   const { overall } = report;
   if (overall?.change === 'worse' && !report.inputs.some((r) => r.change === 'worse')) {
@@ -510,8 +510,8 @@ function runInit([agentFile]) {
   const steps = [];
   if (notRecorded?.length || (agent && !recorded)) {
     const where = notRecorded.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
-    const load = (names) => (commonjs ? `const { ${names.replace(' as ', ': ')} } = require('tracewright');` : `import { ${names} } from 'tracewright';`);
-    steps.push(`in ${clean(agentFile)}, let tracewright see your model calls and tools:${where}
+    const load = (names) => (commonjs ? `const { ${names.replace(' as ', ': ')} } = require('shorn');` : `import { ${names} } from 'shorn';`);
+    steps.push(`in ${clean(agentFile)}, let shorn see your model calls and tools:${where}
 ${aiSdk ? `       ${load('recordFetch, tool as record')}
        const openai = createOpenAI({ fetch: recordFetch() });   // or createAnthropic, and so on
        execute: record('search', async (input) => ...)          // in each tool`
@@ -520,10 +520,10 @@ ${aiSdk ? `       ${load('recordFetch, tool as record')}
        const search = tool('search', async (query) => ...);   // and each tool`}`);
   }
   steps.push(`fill in the TODOs in ${file}, and list tools that send or save something in freeze`);
-  steps.push(`tracewright record ${file}\n       runs your agent for real, once per question`);
-  steps.push(`tracewright audit ${file}`);
+  steps.push(`shorn record ${file}\n       runs your agent for real, once per question`);
+  steps.push(`shorn audit ${file}`);
   console.log(`\nnext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`);
-  console.log('\nRuns are saved in .tracewright/ with your prompts in them: add it to .gitignore.');
+  console.log('\nRuns are saved in .shorn/ with your prompts in them: add it to .gitignore.');
 }
 
 /** flaky, facts and slim --off in one go, sharing one spending limit. Writes nothing next to your code. */
@@ -563,23 +563,23 @@ async function runAudit(dir, [file], flags) {
   console.log('');
   row('reliable', `${passed} of ${all} runs passed`);
   if (passed < all) todo.push([go ? `it fails ${all - passed} of ${all} times. Find the step that makes the difference:` : `it did not pass once in ${all} runs. Look at one:`,
-    go ? `tracewright flaky ${file}` : `tracewright show ${reliable.inputs.find((r) => r.failed.length)?.failed[0]}`]);
+    go ? `shorn flaky ${file}` : `shorn show ${reliable.inputs.find((r) => r.failed.length)?.failed[0]}`]);
   const repeated = reliable.inputs.find((r) => r.repeats)?.repeats;
-  if (repeated) todo.push([`it repeats a tool call and gets the same result (${clean(repeated.tools.join(', '))}). See one:`, `tracewright show ${repeated.example}`]);
+  if (repeated) todo.push([`it repeats a tool call and gets the same result (${clean(repeated.tools.join(', '))}). See one:`, `shorn show ${repeated.example}`]);
 
   if (used) {
     const values = used.inputs.flatMap((r) => r.facts).filter((f) => f.follows + f.ignores + f.unclear);
     const ignored = values.filter((f) => f.ignores);
     const weak = values.filter((f) => f.accepted);
     row('uses tools', values.length ? `${values.filter((f) => f.follows && !f.ignores).length} of ${values.length} values in the answers followed the tools` : 'not tested: no number, name or date in the answers came from a tool');
-    if (ignored.length) todo.push([`it does not always use its tools for ${clean(ignored.map((f) => f.value).join(', '))}. Look for an instruction that helps:`, `tracewright facts ${file} --fix`]);
+    if (ignored.length) todo.push([`it does not always use its tools for ${clean(ignored.map((f) => f.value).join(', '))}. Look for an instruction that helps:`, `shorn facts ${file} --fix`]);
     if (weak.length) todo.push([`pass() also accepts wrong values for ${clean(weak.map((f) => f.value).join(', '))}. Make it stricter in ${file}`]);
   }
   if (smaller) {
     const { before, after, ok, rules } = smaller;
     const off = Object.keys(rules.tools).filter((name) => rules.tools[name].off);
     row('tokens', ok ? `${Math.round(before.tokens)} per run, and ${Math.round(after.tokens)} would do (${Math.round((1 - after.tokens / before.tokens) * 100)}% fewer)` : 'nothing to cut');
-    if (ok) todo.push([`save those tokens${off.length ? `, without ${clean(off.join(', '))}` : ''}:`, `tracewright slim ${file}${off.length ? ' --off' : ''}`]);
+    if (ok) todo.push([`save those tokens${off.length ? `, without ${clean(off.join(', '))}` : ''}:`, `shorn slim ${file}${off.length ? ' --off' : ''}`]);
   }
   const stopped = [reliable, used, smaller].find((r) => r?.stopped)?.stopped;
   console.log(todo.length ? '\nwhat to do:' : stopped || real.size || loose.size ? '' : '\nnothing to fix');
@@ -636,7 +636,7 @@ async function runPrune(dir, [file], flags) {
   console.log(spentLine(report));
   printReal(report);
   if (report.stopped) console.log(report.stopped);
-  else if (trimmed.length || removable.some((x) => x.kind === 'tool')) console.log(`\nto cut tool results without changing your code:  tracewright slim ${file} --off`);
+  else if (trimmed.length || removable.some((x) => x.kind === 'tool')) console.log(`\nto cut tool results without changing your code:  shorn slim ${file} --off`);
 }
 
 function describeStep(s) {
@@ -762,7 +762,7 @@ async function main() {
     });
     server.listen(port, '127.0.0.1', () => {
       const url = `http://localhost:${port}`;
-      console.log(`tracewright viewer: ${url}\nreading traces from ${dir}`);
+      console.log(`shorn viewer: ${url}\nreading traces from ${dir}`);
       if (flags.open) openBrowser(url);
     });
     return;

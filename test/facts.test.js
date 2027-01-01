@@ -10,7 +10,7 @@ import { listRuns } from '../src/store.js';
 
 /** An agent that looks something up and hands it to `say`, its fake model. */
 async function testing({ result, say, pass = () => true, input = 'q', ...opts }) {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   let ran = 0;
   const look = tool('look', async () => (ran++, result));
   const model = llm('m', async (found) => say(found));
@@ -123,7 +123,7 @@ test('facts says so when the agent never passes', async () => {
 });
 
 test('the facts command names ignored tools and weak checks', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const file = join(dir, 'a.mjs');
   try {
     writeFileSync(file, `
@@ -143,7 +143,7 @@ test('the facts command names ignored tools and weak checks', () => {
 });
 
 test('the memory example ignores its tool until the prompt is fixed', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const run = (env, name) => spawnSync(process.execPath, ['src/cli.js', 'facts', 'examples/memory.js', '--dir', join(dir, name)], { encoding: 'utf8', env: { ...process.env, ...env } }).stdout;
   try {
     assert.match(run({ FIXED: '' }, 'a'), /IGNORED   Canberra from look_up, changed to Marlow/);
@@ -157,7 +157,7 @@ test('facts --fix finds an instruction that makes the answer follow, for each ki
   const reply = { 'messages.create': (text) => ({ content: [{ type: 'text', text }] }), 'chat.completions.create': (text) => ({ choices: [{ message: { content: text } }] }), 'responses.create': (text) => ({ output_text: text }) };
   const own = { 'messages.create': { system: 'Be kind.', messages: [{ role: 'user', content: 'q' }] }, 'chat.completions.create': { messages: [{ role: 'system', content: 'Be kind.' }, { role: 'user', content: 'q' }] }, 'responses.create': { instructions: 'Be kind.', input: 'q' } };
   for (const path of Object.keys(reply)) {
-    const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+    const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
     const look = tool('look', async () => 'The capital is Canberra.');
     const bodies = [];
     let found;
@@ -185,7 +185,7 @@ test('facts --fix finds an instruction that makes the answer follow, for each ki
 });
 
 test('facts --fix rejects an instruction that breaks normal answers, and says when it cannot add one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const look = tool('look', async () => 'The capital is Canberra.');
   let strict;
   const client = wrap({ messages: { create: async ({ messages }) => ({ content: [{ text: messages[0].content.includes('X') ? strict : 'Canberra' }] }) } });
@@ -207,14 +207,14 @@ test('facts --fix rejects an instruction that breaks normal answers, and says wh
 });
 
 test('audit says what to do, and writes nothing next to the check file', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const audit = (file, ...more) => spawnSync(process.execPath, ['src/cli.js', 'audit', file, '--dir', join(dir, 't'), ...more], { encoding: 'utf8' });
   try {
     const before = readdirSync('examples');
     const good = audit('examples/agent.js').stdout;
     assert.match(good, /6 of 6 runs passed\nuses tools  2 of 2 values/);
-    assert.match(good, /70% fewer\)\n\nwhat to do:\n  1\. save those tokens, without search_news, fetch_reviews:\n       tracewright slim examples\/agent\.js --off/);
-    assert.match(audit('examples/memory.js').stdout, /not always use its tools for Canberra.*\n       tracewright facts examples\/memory\.js --fix/);
+    assert.match(good, /70% fewer\)\n\nwhat to do:\n  1\. save those tokens, without search_news, fetch_reviews:\n       shorn slim examples\/agent\.js --off/);
+    assert.match(audit('examples/memory.js').stdout, /not always use its tools for Canberra.*\n       shorn facts examples\/memory\.js --fix/);
     const json = JSON.parse(audit('examples/agent.js', '--json').stdout);
     assert.equal(json.reruns, json.flaky.reruns + json.facts.reruns + json.slim.reruns);
     const broken = audit('examples/flaky.js');
@@ -229,7 +229,7 @@ test('an extra instruction goes after every user message and tool result, or joi
   const seen = [];
   const create = async (body) => (seen.push(body), {});
   const client = wrap({ messages: { create }, chat: { completions: { create } }, responses: { create } });
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const user = (content) => ({ role: 'user', content });
   const result = { type: 'tool_result', tool_use_id: 't', content: 'r' };
   const send = (where) => trace('a', async () => {

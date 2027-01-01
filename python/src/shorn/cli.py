@@ -1,4 +1,4 @@
-"""The tracewright command."""
+"""The shorn command."""
 import argparse
 import importlib.util
 import json
@@ -82,7 +82,7 @@ def runs_for(folder, check, args):
         return list(latest.values()), args.max_cost
     # Recording runs every tool for real, so never do that unasked when some of them must not run.
     if check.freeze:
-        raise ValueError(f"no recorded runs for \"{check.name}\". Recording runs its frozen tools ({', '.join(check.freeze)}) for real, so do that yourself:  tracewright record {check.file}")
+        raise ValueError(f"no recorded runs for \"{check.name}\". Recording runs its frozen tools ({', '.join(check.freeze)}) for real, so do that yourself:  shorn record {check.file}")
 
     def say(line):
         print(line, file=sys.stderr if args.json else sys.stdout)
@@ -129,7 +129,7 @@ def print_real(report):
         if t["reason"] == "called with something new":
             was, now = differing(t["recorded"], t["input"])
             print(f"    recorded  {was}\n    now       {now}")
-        print(f"    see one:  tracewright show {t['example']}")
+        print(f"    see one:  shorn show {t['example']}")
     if real:
         print("If one of them sends, saves or changes something, list it in freeze.")
     if report.get("unwrapped"):
@@ -173,9 +173,9 @@ def run_flaky(args, folder):
             print(f"  {sum(r['tokens']) / len(r['tokens']):.0f} tok per run")
         if repeats := r.get("repeats"):
             print(f"  {repeats['runs']} of {total} runs repeated a tool call and got the same result: {clean(', '.join(repeats['tools']))}")
-            print(f"    see one:  tracewright show {repeats['example']}")
+            print(f"    see one:  shorn show {repeats['example']}")
         if r["failed"]:
-            print(f"  see a failure:  tracewright show {r['failed'][0]}")
+            print(f"  see a failure:  shorn show {r['failed'][0]}")
     print(f"\n{spent_line(report)}")
     if report.get("stopped"):
         print(report["stopped"])
@@ -303,14 +303,14 @@ def dollars(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="tracewright", description="Find out which steps your LLM agent does not need, by rerunning it.")
+    parser = argparse.ArgumentParser(prog="shorn", description="Find out which steps your LLM agent does not need, by rerunning it.")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     def command(name, run, text):
         p = commands.add_parser(name, help=text, description=text)
         p.set_defaults(go=run)
-        p.add_argument("--dir", help="where runs are kept (default: ./.tracewright, or TRACEWRIGHT_DIR)")
+        p.add_argument("--dir", help="where runs are kept (default: ./.shorn, or SHORN_DIR)")
         return p
 
     def experiment(name, run, text):
@@ -341,4 +341,4 @@ def main(argv=None):
     except KeyboardInterrupt:
         sys.exit(130)
     except ValueError as err:
-        sys.exit(f"tracewright: {err}")
+        sys.exit(f"shorn: {err}")

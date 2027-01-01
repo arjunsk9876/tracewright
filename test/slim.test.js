@@ -34,7 +34,7 @@ test('shorten keeps the shape of objects, lists and JSON text, and does not chan
 });
 
 test('useSlim shortens tool results outside traces, and the trace keeps the full one', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const search = tool('search', () => page);
   const other = tool('other', () => page);
   try {
@@ -58,7 +58,7 @@ const long = [...filler(80), 'The Pro plan is $20.\n', ...filler(80)].join('');
 
 /** An agent that searches, then hands the result to a fake model that counts tokens. */
 async function slimming({ reply, find = () => long, freeze, runs = 1, ...opts }) {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   let ran = 0;
   const search = tool('search', async (q) => (ran++, find(q)));
   const client = wrap({ messages: { create: async ({ messages }) => {
@@ -114,7 +114,7 @@ test('slim tries the next size up when the final check fails', async () => {
 
 /** An agent with a tool it needs and two it does not. */
 async function withExtras(opts, work) {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const ran = { search: 0, news: 0, save: 0 };
   const search = tool('search', async () => (ran.search++, long));
   const news = tool('news', async () => (ran.news++, { items: ['old', 'news'] }));
@@ -168,7 +168,7 @@ test('slim stops at the limits and says so', async () => {
 });
 
 test('the slim command saves rules only when they hold up', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   const file = join(dir, 'a.js');
   const run = (...args) => spawnSync('node', [resolve('src/cli.js'), ...args, '--dir', join(dir, 'runs')], { encoding: 'utf8' });
   try {

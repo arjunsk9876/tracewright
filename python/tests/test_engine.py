@@ -10,10 +10,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-os.environ["TRACEWRIGHT_CONFIG"] = str(Path(__file__).parent / "no-config.json")
-from tracewright import flaky, llm, prune, step, tool, trace
-from tracewright.experiments import compare_rates, silent
-from tracewright.store import load_run
+os.environ["SHORN_CONFIG"] = str(Path(__file__).parent / "no-config.json")
+from shorn import flaky, llm, prune, step, tool, trace
+from shorn.experiments import compare_rates, silent
+from shorn.store import load_run
 
 ROOT = Path(__file__).parent.parent
 
@@ -222,7 +222,7 @@ class Experiments(Base):
 
 class Command(Base):
     def run_it(self, *args, ok=True):
-        done = subprocess.run([sys.executable, "-m", "tracewright", *args, "--dir", self.dir], capture_output=True, text=True, encoding="utf-8",
+        done = subprocess.run([sys.executable, "-m", "shorn", *args, "--dir", self.dir], capture_output=True, text=True, encoding="utf-8",
                               env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(done.returncode == 0, ok, done.stderr)
         return done.stdout if ok else done.stderr
@@ -237,6 +237,13 @@ class Command(Base):
         self.assertIn("last time 2 of 2: no change", self.run_it("flaky", example, "--times", "2"))
         self.assertIn("tool search_docs", self.run_it("show"))
         self.assertIn('"Pro"', self.run_it("show", "--step", "1").replace("Team", "Pro"))
+
+    def test_recordings_from_when_it_was_called_tracewright_still_open(self):
+        with trace("old", dir=str(Path(self.dir) / ".tracewright")):
+            pass
+        env = {k: v for k, v in os.environ.items() if k != "SHORN_DIR"}
+        show = subprocess.run([sys.executable, "-m", "shorn", "show"], cwd=self.dir, capture_output=True, text=True, env={**env, "PYTHONPATH": str(ROOT / "src")})
+        self.assertTrue(show.stdout.startswith("old "), show.stderr)
 
     def test_mistakes_are_explained(self):
         file = Path(self.dir) / "mine.py"

@@ -23,7 +23,7 @@ function api(sent) {
 }
 
 async function inTemp(work) {
-  const dir = mkdtempSync(join(tmpdir(), 'tracewright-'));
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
   try {
     await work(dir);
   } finally {

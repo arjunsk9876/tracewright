@@ -3,7 +3,7 @@
 import re
 import time
 
-from tracewright import llm, tool
+from shorn import llm, tool
 
 FILLER = "".join(f"Paragraph {i} is about something else entirely.\n" for i in range(1, 31))
 

@@ -11,7 +11,10 @@ EXPERIMENTS = ("prune", "blame", "flaky", "check", "slim", "facts")
 
 
 def default_dir():
-    return os.environ.get("TRACEWRIGHT_DIR") or os.path.join(os.getcwd(), ".tracewright")
+    if os.environ.get("SHORN_DIR"):
+        return os.environ["SHORN_DIR"]
+    new, old = Path.cwd() / ".shorn", Path.cwd() / ".tracewright"
+    return str(old if old.exists() and not new.exists() else new)  # shorn was called tracewright at first
 
 
 def _file(folder, run_id):

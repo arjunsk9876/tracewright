@@ -20,7 +20,7 @@ const inTmp = (extra, fn) => {
     ${extra}
   `);
   const cli = (...args) => spawnSync(process.execPath, ['src/cli.js', ...args, '--dir', join(dir, 't')], {
-    encoding: 'utf8', env: { ...process.env, TRACEWRIGHT_CONFIG: join(dir, 'config.json') },
+    encoding: 'utf8', env: { ...process.env, SHORN_CONFIG: join(dir, 'config.json') },
   });
   try { fn({ cli, file, mark }); } finally { rmSync(dir, { recursive: true, force: true }); }
 };

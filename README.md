@@ -1,8 +1,8 @@
-# tracewright
+# shorn
 
 Find out which steps your LLM agent doesn't need, and which one makes it fail.
 
-Other tools show you what your agent did. tracewright changes one step, runs the agent again, and checks
+Other tools show you what your agent did. shorn changes one step, runs the agent again, and checks
 whether the answer is still right. So you get tested answers, not guesses from logs.
 
 It runs on your machine: no account, no dependencies, no telemetry.
@@ -25,7 +25,7 @@ Your agent is in Python? There is a smaller [Python version](python/README.md), 
 Needs Node 20 or newer. The examples use a fake model, so there is no API key and nothing to pay.
 
 ```bash
-git clone https://github.com/arjunsk9876/tracewright && cd tracewright
+git clone https://github.com/arjunsk9876/shorn && cd shorn
 node src/cli.js prune examples/agent.js
 ```
 
@@ -64,14 +64,14 @@ tokens      1204 per run, and 365 would do (70% fewer)
 
 what to do:
   1. save those tokens, without search_news, fetch_reviews:
-       tracewright slim examples/agent.js --off
+       shorn slim examples/agent.js --off
 ```
 
 ## Use it on your agent
 
 ```bash
-npm install github:arjunsk9876/tracewright
-npx tracewright init my-agent.js     # the file that exports your agent
+npm install github:arjunsk9876/shorn
+npx shorn init my-agent.js     # the file that exports your agent
 ```
 
 `init` writes a check file, `check.js`, and lists what is left for you: fill in a few questions with their answers, and
@@ -82,7 +82,7 @@ A check file is small: some inputs, your agent, and how to tell a good answer. T
 ```js
 // check.js
 import Anthropic from '@anthropic-ai/sdk';
-import { tool, wrap } from 'tracewright';
+import { tool, wrap } from 'shorn';
 
 const client = wrap(new Anthropic());               // records every model call
 const search = tool('search', async (query) => {    // records a tool
@@ -108,15 +108,15 @@ export const freeze = ['send_email'];         // optional: tools that must never
 ```
 
 ```bash
-npx tracewright record check.js    # run it once per input
-npx tracewright audit check.js
+npx shorn record check.js    # run it once per input
+npx shorn audit check.js
 ```
 
 With the Vercel AI SDK, give the provider `recordFetch()` instead of using `wrap`. The same should work for other libraries that
 accept a `fetch` and talk to an API in OpenAI's, Anthropic's or Google's format:
 
 ```js
-import { recordFetch, tool as record } from 'tracewright';
+import { recordFetch, tool as record } from 'shorn';
 
 const openai = createOpenAI({ fetch: recordFetch() });
 // and in each tool:  execute: record('search', async ({ query }) => ...)
@@ -157,7 +157,7 @@ something in `freeze`, so they are never switched off: an answer can look fine w
 It saves the result to a small file. Load it where your app starts, and every `tool()` follows it:
 
 ```js
-import { useSlim } from 'tracewright';
+import { useSlim } from 'shorn';
 useSlim('check.slim.json');
 ```
 
@@ -263,17 +263,17 @@ shows when your agent starts using more tokens, without failing for that.
 `blame` puts one step at a time from the good run into the bad one, until the answer is right.
 
 ```bash
-npx tracewright blame check.js <goodRun> <badRun>
+npx shorn blame check.js <goodRun> <badRun>
 ```
 
 ## Look at a run
 
 ```bash
-npx tracewright ui --open        # viewer at http://localhost:7777
-npx tracewright ls               # recorded runs
-npx tracewright show             # the latest one, in the terminal
-npx tracewright diff <a> <b>     # where two runs first differ
-npx tracewright search "timeout"
+npx shorn ui --open        # viewer at http://localhost:7777
+npx shorn ls               # recorded runs
+npx shorn show             # the latest one, in the terminal
+npx shorn diff <a> <b>     # where two runs first differ
+npx shorn search "timeout"
 ```
 
 ## With a real model
@@ -307,7 +307,7 @@ Early: version 0.1, not on npm yet.
   real replies. The same goes for the Vercel AI SDK
   (`ai` 7.1.23 with `@ai-sdk/openai` 4.0.145 and `@ai-sdk/google` 4.0.150, and its Gateway).
 
-Traces are plain files in `./.tracewright/`. They contain your prompts and results as they are, secrets included,
+Traces are plain files in `./.shorn/`. They contain your prompts and results as they are, secrets included,
 so add that folder to your `.gitignore`.
 
 More: [all options, costs and plans, replay, tracing without a client](docs/reference.md).
