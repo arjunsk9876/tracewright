@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { trace } from './index.js';
-import { blame, flaky, prune } from './blame.js';
+import { blame, flaky, LIMITS, prune } from './blame.js';
 import { defaultDir, listRuns, loadRun, loadRuns, summarize } from './store.js';
 import { readSettings, writeSettings, configPath, monthUsage } from './plans.js';
 import { totalTokens } from './usage.js';
@@ -178,12 +178,15 @@ async function loadCheck(file) {
 
 async function record(dir, [file, ...inputs]) {
   const check = await loadCheck(file);
-  const all = inputs.length ? inputs : check.inputs ?? [undefined];
-  for (const input of all) {
-    let id;
-    const answer = await trace(check.name, (h) => ((id = h.id), check.agent(input)), { dir, meta: { input } });
-    console.log(`${id}  ${(await check.pass(answer, input)) ? 'pass' : 'FAIL'}  ${input === undefined ? '' : clean(input)}`);
-  }
+  for (const input of inputs.length ? inputs : check.inputs ?? [undefined]) await recordOne(dir, check, input, console.log);
+}
+
+async function recordOne(dir, check, input, say) {
+  let id;
+  const answer = await trace(check.name, (h) => ((id = h.id), check.agent(input)), { dir, meta: { input } });
+  const label = input === undefined ? '' : clean(typeof input === 'string' ? input : JSON.stringify(input));
+  say(`${id}  ${(await check.pass(answer, input)) ? 'pass' : 'FAIL'}  ${label}`);
+  return id;
 }
 
 function count(value, flag) {
@@ -202,10 +205,28 @@ function recordingsOf(dir, check) {
   return latest;
 }
 
-function latestRuns(dir, check, file) {
+/** The runs to work on, and what may still be spent on them. Records each input once if nothing is recorded yet. */
+async function runsFor(dir, check, file, flags) {
+  const maxCost = flags['max-cost'] === undefined ? LIMITS.maxCost : money(flags['max-cost'], '--max-cost');
+  if (flags.runs) return { runs: flags.runs, maxCost };
   const latest = recordingsOf(dir, check);
-  if (!latest.size) throw new Error(`no recorded runs for "${check.name}": first run  tracewright record ${file}`);
-  return [...latest.values()];
+  if (latest.size) return { runs: [...latest.values()], maxCost };
+  // Recording runs every tool for real, so never do that unasked when some of them must not run.
+  if (check.freeze?.length) {
+    throw new Error(`no recorded runs for "${check.name}". Recording runs its frozen tools (${check.freeze.join(', ')}) for real, so do that yourself:  tracewright record ${file}`);
+  }
+  const say = flags.json ? console.error : console.log;
+  say(`no recorded runs for "${check.name}" yet, recording each input once`);
+  const runs = [];
+  let spent = 0;
+  for (const input of check.inputs ?? [undefined]) {
+    if (spent >= maxCost) throw new Error(`stopped at the $${maxCost} spending limit while recording`);
+    const id = await recordOne(dir, check, input, (line) => say(`  ${line}`));
+    spent += summarize(loadRun(dir, id)).cost ?? 0;
+    runs.push(id);
+  }
+  say(spent ? `recording cost ${usd(spent)}\n` : '');
+  return { runs, maxCost: Math.max(0, maxCost - spent) };
 }
 
 const spentLine = ({ reruns, spent, unpriced }) =>
@@ -247,11 +268,10 @@ async function runFlaky(dir, [file], flags) {
   const check = await loadCheck(file);
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
-  const runs = flags.runs ?? latestRuns(dir, check, file);
+  const { runs, maxCost } = await runsFor(dir, check, file, flags);
   const report = await flaky(check.agent, {
-    runs, dir, times, pass: check.pass, freeze: check.freeze,
+    runs, maxCost, dir, times, pass: check.pass, freeze: check.freeze,
     onRun: (ok, id) => flags.json || console.log(`  ${ok ? 'pass' : 'FAIL'}  ${id}`),
-    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
   });
   for (const result of report.inputs) {
     const now = { passed: result.passed.length, total: result.passed.length + result.failed.length };
@@ -270,7 +290,7 @@ async function runFlaky(dir, [file], flags) {
     printUse({ tokens: result.tokens, repeats: result.repeats }, total, '  ');
     if (found?.culprit) printCulprit(found.culprit, '  ');
     else if (found) console.log(`  no culprit: ${found.reason}`);
-    if (failed.length) console.log(`  see one:  tracewright show ${failed[0]}`);
+    if (failed.length) console.log(`  see a failure:  tracewright show ${failed[0]}`);
   }
   console.log(`\n${spentLine(report)}`);
   if (report.stopped) console.log(report.stopped);
@@ -288,12 +308,12 @@ async function runSlim(dir, [file], flags) {
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
   const say = flags.json ? () => {} : console.log;
+  const { runs, maxCost } = await runsFor(dir, mod, file, flags);
   const report = await slim(mod.agent, {
-    runs: flags.runs ?? latestRuns(dir, mod, file), dir, times, pass: mod.pass, freeze: mod.freeze,
+    runs, maxCost, dir, times, pass: mod.pass, freeze: mod.freeze,
     onStep: ({ verdict, name, keep, runs }) => say(`  ${verdict.padEnd(11)}  ${
       runs ? `${runs} fresh runs`
       : `tool ${clean(name)}${keep ? `: the best ${keep} lines or items are enough` : verdict === 'untested' ? ': the agent did not use it this time' : ': shorter results break the answer'}`}`),
-    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
   });
   const { path, shown } = beside(file, '.slim.json');
   if (report.ok) writeFileSync(path, `${JSON.stringify(report.rules, null, 2)}\n`);
@@ -353,7 +373,7 @@ async function runCheck(dir, [file], flags) {
     if (change === 'unclear' && passed / total < before.passed / before.total) console.log('       lower, but could be luck');
     if (change === 'new' && !passed) console.log('       never passes, so check cannot notice it getting worse');
     printUse(result, total, '       ');
-    if (failed.length) console.log(`       see one:  tracewright show ${failed[0]}`);
+    if (failed.length) console.log(`       see a failure:  tracewright show ${failed[0]}`);
   }
   const { overall } = report;
   if (overall?.change === 'worse' && !report.inputs.some((r) => r.change === 'worse')) {
@@ -377,15 +397,14 @@ function printEnough(s) {
 
 async function runPrune(dir, [file], flags) {
   const check = await loadCheck(file);
-  const runs = flags.runs ?? latestRuns(dir, check, file);
+  const { runs, maxCost } = await runsFor(dir, check, file, flags);
   const say = flags.json ? () => {} : console.log;
   say(`testing ${check.name} on ${runs.length} input${runs.length > 1 ? 's' : ''}\n`);
   const report = await prune(check.agent, {
-    runs, dir, pass: check.pass, freeze: check.freeze, trim: !flags.noTrim,
+    runs, maxCost, dir, pass: check.pass, freeze: check.freeze, trim: !flags.noTrim,
     tries: Number(flags.tries) || 1,
     models: flags.models?.split(',') ?? check.models,
     ...(flags.confirm !== undefined ? { confirm: count(flags.confirm, '--confirm') } : {}),
-    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
     onStep: (s) => {
       say(`  ${(s.repeated ? 'repeated' : s.verdict).padEnd(11)}  ${describeStep(s)}`);
       if (s.verdict === 'too big' && !flags.json) printEnough(s);

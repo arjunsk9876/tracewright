@@ -11,7 +11,7 @@ reruns, including the smaller prompts that later calls get.
 
 **What it spends.** Unchanged steps come from the recording and identical calls are made once, but calls
 with new input are real. Prune stops after $1 of priced model calls (`--max-cost`) or 200 reruns, and may
-go over by one rerun. Calls to models without a known price are counted but not capped: set one with
+go over by one rerun. If nothing was recorded yet, recording each input counts towards the limit too. Calls to models without a known price are counted but not capped: set one with
 `plan price`.
 
 **Before you trust it**

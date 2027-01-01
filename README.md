@@ -22,7 +22,6 @@ Needs Node 20 or newer. The examples use a fake model, so there is no API key an
 
 ```bash
 git clone https://github.com/arjunsk9876/tracewright && cd tracewright
-node src/cli.js record examples/agent.js
 node src/cli.js prune examples/agent.js
 ```
 
@@ -93,6 +92,9 @@ npx tracewright prune check.js
 > `freeze`. Reruns also make real model calls: they stop after about $1, or what you set with `--max-cost`.
 > Models without a known price are not capped.
 
+Record again after you change your agent. Without `freeze` you can skip the first `record`: `prune`, `slim` and
+`flaky` do it when nothing is recorded yet. With it they never do, because recording runs every tool for real.
+
 The results are as good as your `inputs` and `pass`. "Not needed" means not needed *for these inputs*, so use
 varied ones before you delete a step.
 
@@ -102,7 +104,6 @@ Tools often return a whole page when the answer needs a few lines, and you pay f
 each tool's results can be, and tests that the agent still passes as often as before:
 
 ```bash
-node src/cli.js record examples/agent.js
 node src/cli.js slim examples/agent.js
 ```
 
@@ -129,7 +130,6 @@ may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
 `flaky` runs each input several times. If some runs pass and some fail, it names the step that makes the difference.
 
 ```bash
-node src/cli.js record examples/flaky.js
 node src/cli.js flaky examples/flaky.js --times 6
 ```
 
@@ -202,7 +202,6 @@ npx tracewright search "timeout"
 
 ```bash
 ollama pull qwen3:4b
-node src/cli.js record examples/local.js
 node src/cli.js prune examples/local.js
 ```
 
@@ -213,7 +212,6 @@ In `examples/picks-tools.js` the model decides which tool to use next. Run it th
 ```bash
 cd examples/real && npm install
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-node ../../src/cli.js record support.js
 node ../../src/cli.js prune support.js --max-cost 0.50
 ```
 

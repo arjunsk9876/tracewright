@@ -74,7 +74,7 @@ test('the check command saves tokens, reads older baselines, and prints both kin
     const search = tool('search', async () => 'page');
     const ask = llm('m', async () => ({ usage: { input_tokens: process.env.LONG ? 300 : 100, output_tokens: 0 } }));
     export const inputs = ['q'];
-    export const agent = async () => { await search('a'); if (process.env.LONG) await search('a'); await ask(); return 'right'; };
+    export const agent = async () => { await search('a'); if (process.env.LONG) await search('a'); await ask(); return process.env.BAD ? 'wrong' : 'right'; };
     export const pass = (out) => out === 'right';
   `);
   const cli = (env = {}) => {
@@ -86,6 +86,7 @@ test('the check command saves tokens, reads older baselines, and prints both kin
   const { status, stdout } = cli({ LONG: '1' });
   assert.equal(status, 0);
   assert.match(stdout, /300 tok per run, was 100: 200% MORE\n +5 of 5 runs repeated a tool call and got the same result: search/);
+  assert.match(cli({ LONG: '1', BAD: '1' }).stdout, /see one:  tracewright show \S+\n +see a failure:  tracewright show/);
   writeFileSync(saved, JSON.stringify({ inputs: [{ input: 'q', passed: 5, total: 5 }] }));
   assert.match(cli().stdout, /100 tok per run\n/);
 }));
