@@ -69,9 +69,13 @@ what to do:
 
 ```bash
 npm install github:arjunsk9876/tracewright
+npx tracewright init my-agent.js     # the file that exports your agent
 ```
 
-Write a check file: some inputs, your agent, and how to tell a good answer.
+`init` writes a check file, `check.js`, and lists what is left for you: fill in a few questions with their answers, and
+wrap your client and tools so they are recorded. It reads your file but does not run or change it.
+
+A check file is small: some inputs, your agent, and how to tell a good answer. This is a complete one:
 
 ```js
 // check.js

@@ -2,6 +2,13 @@
 
 The details behind the [README](../README.md).
 
+## Init
+
+`tracewright init <agent.js>` writes `check.js` (`check.mjs` in a CommonJS project) in the current folder, and never
+overwrites one. If your file exports several things it prefers names like `agent`, `run` and `ask`, and tells you the others.
+Without a file, and with `@anthropic-ai/sdk` or `openai` in your `package.json`, it writes a small agent to start from.
+Other commands refuse the file while a question still says TODO, so nothing is spent on placeholders.
+
 ## Audit
 
 Runs `flaky`, `facts` and `slim --off` on your recorded inputs, then lists what to do, each with the command for it.

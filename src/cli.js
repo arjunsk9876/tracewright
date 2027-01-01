@@ -13,6 +13,7 @@ import { compareRates, lastResult, saveResult } from './history.js';
 import { slim } from './slim.js';
 import { facts } from './facts.js';
 import { check, readBaseline, writeBaseline } from './check.js';
+import { init, unfinished } from './init.js';
 import { createServer } from './server.js';
 import { average } from './waste.js';
 
@@ -20,6 +21,7 @@ const USAGE = `tracewright: local debugger for LLM agent runs
 
   tracewright ui [--dir <path>] [--port <n>] [--open]   start the viewer
   tracewright record <check.js> [input...]               run your agent once per input
+  tracewright init [agent.js]                            write a check file for your agent
   tracewright audit <check.js> [options]                 start here: runs flaky, facts and slim, says what to do
       --times <n>       runs per input (default 3)       --run, --max-cost, --json as below
   tracewright prune <check.js> [options]                 what can your agent do without?
@@ -182,6 +184,7 @@ async function loadCheck(file) {
   if (!file) throw new Error('give a check file, e.g. examples/agent.js');
   const mod = await import(pathToFileURL(resolve(file)));
   if (typeof mod.agent !== 'function' || typeof mod.pass !== 'function') throw new Error(`${file} must export agent() and pass()`);
+  if (unfinished(mod.inputs)) throw new Error(`${file} still has TODO in its questions: fill those in first`);
   return { ...mod, name: mod.name ?? basename(file).replace(/\.[^.]+$/, '') };
 }
 
@@ -465,6 +468,25 @@ function printEnough(s) {
   }
 }
 
+function runInit([agentFile]) {
+  const { file, agent, others, unwrapped, commonjs, recorded } = init({ agentFile });
+  console.log(`wrote ${file}${agent ? `, using ${agent === 'default' ? 'the default export' : `${clean(agent)}()`} from ${clean(agentFile)}` : ''}`);
+  if (others?.length) console.log(`  it also exports ${clean(others.join(', '))}: if one of those is your agent, change the first line`);
+  const steps = [];
+  if (unwrapped?.length || (agent && !recorded)) {
+    const where = unwrapped.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
+    steps.push(`in ${clean(agentFile)}, let tracewright see your model calls and tools:${where}
+       ${commonjs ? "const { tool, wrap } = require('tracewright');" : "import { tool, wrap } from 'tracewright';"}
+       const client = wrap(...);                         // put your client inside
+       const search = tool('search', async (query) => ...);   // and each tool`);
+  }
+  steps.push(`fill in the TODOs in ${file}, and list tools that send or save something in freeze`);
+  steps.push(`tracewright record ${file}\n       runs your agent for real, once per question`);
+  steps.push(`tracewright audit ${file}`);
+  console.log(`\nnext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`);
+  console.log('\nRuns are saved in .tracewright/ with your prompts in them: add it to .gitignore.');
+}
+
 /** flaky, facts and slim --off in one go, sharing one spending limit. Writes nothing next to your code. */
 async function runAudit(dir, [file], flags) {
   const mod = await loadCheck(file);
@@ -644,6 +666,7 @@ async function main() {
   }
 
   if (cmd === 'record') return record(dir, pos);
+  if (cmd === 'init') return runInit(pos);
   if (cmd === 'audit') return runAudit(dir, pos, flags);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
   if (cmd === 'slim') return runSlim(dir, pos, flags);
