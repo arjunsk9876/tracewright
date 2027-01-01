@@ -376,10 +376,13 @@ export async function trace(name, fn, opts = {}) {
 
 // Client methods that make a model call.
 const CREATE_CALLS = [
-  'messages.create', 'messages.parse', 'beta.messages.create', 'beta.messages.parse', 'chat.completions.create', 'responses.create',
+  'messages.create', 'messages.parse', 'beta.messages.create', 'beta.messages.parse',
+  'chat.completions.create', 'chat.completions.parse', 'responses.create', 'responses.parse',
 ];
 const STREAM_CALLS = new Set(['messages.stream', 'beta.messages.stream']);
 export const MODEL_CALLS = new Set([...CREATE_CALLS, ...STREAM_CALLS]);
+// OpenAI helpers that call create() on the client themselves, so each of those calls is recorded instead.
+const HELPERS = new Set(['chat.completions.stream', 'chat.completions.runTools', 'responses.stream']);
 const NAMESPACES = new Set(['messages', 'beta', 'beta.messages', 'chat', 'chat.completions', 'responses']);
 
 /**
@@ -395,6 +398,13 @@ export function wrap(client, path = '', billing = billingOf(client)) {
       const full = path ? `${path}.${prop}` : prop;
       if (typeof value === 'function') {
         if (full === 'withOptions') return (...args) => wrap(value.apply(target, args));
+        if (HELPERS.has(full) && target._client) {
+          return (...args) => {
+            if (!als.getStore()) return value.apply(target, args);
+            const inside = wrap(target._client, '', billing);
+            return value.apply(new Proxy(target, { get: (t, key) => (key === '_client' ? inside : Reflect.get(t, key, t)) }), args);
+          };
+        }
         // Bound to the real object: SDK helpers call each other and must not go through the proxy.
         if (!MODEL_CALLS.has(full)) return value.bind(target);
         return (...args) => {
@@ -425,20 +435,21 @@ export function wrap(client, path = '', billing = billingOf(client)) {
 function withInstruction(path, body, { text, where }) {
   if (!body || typeof body !== 'object') return body;
   const plus = (old) => (old ? `${old}\n\n${text}` : text);
-  const list = path === 'responses.create' ? 'input' : 'messages';
+  const responses = path.startsWith('responses.');
+  const list = responses ? 'input' : 'messages';
   if (where === 'end') {
     if (typeof body[list] === 'string') return { ...body, [list]: plus(body[list]) };
     const add = (m) => {
       if (m?.type === 'function_call_output') return typeof m.output === 'string' ? { ...m, output: plus(m.output) } : m;
       if (m?.role !== 'user' && m?.role !== 'tool') return m;
       if (typeof m.content === 'string') return { ...m, content: plus(m.content) };
-      const block = { type: path === 'responses.create' ? 'input_text' : 'text', text };
+      const block = { type: responses ? 'input_text' : 'text', text };
       return Array.isArray(m.content) ? { ...m, content: [...m.content, block] } : m;
     };
     return Array.isArray(body[list]) ? { ...body, [list]: body[list].map(add) } : body;
   }
-  if (path === 'responses.create') return { ...body, instructions: plus(body.instructions) };
-  if (path !== 'chat.completions.create') {
+  if (responses) return { ...body, instructions: plus(body.instructions) };
+  if (!path.startsWith('chat.')) {
     return { ...body, system: Array.isArray(body.system) ? [...body.system, { type: 'text', text }] : plus(body.system) };
   }
   const messages = body.messages ?? [];

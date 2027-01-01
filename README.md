@@ -291,8 +291,8 @@ Early: version 0.1, not on npm yet.
 - `slim` saves most on long results. On a 12,900 character page it cut Qwen3 from 3422 to 1422 tokens per run,
   with 20 of 20 answers right before and after. It tried 30 lines first, saw only 15 of 20 pass, and chose 100.
   Pages under 30 lines are not shortened.
-- The Anthropic SDK (1.25.0) has been tested against a stand-in for the API, not yet with real Claude replies.
-- The OpenAI SDK should work but has not been tested.
+- The Anthropic SDK (1.25.0) and the OpenAI SDK (7.83.0) have been tested against a stand-in for each API, not yet with
+  real replies.
 
 Traces are plain files in `./.tracewright/`. They contain your prompts and results as they are, secrets included,
 so add that folder to your `.gitignore`.

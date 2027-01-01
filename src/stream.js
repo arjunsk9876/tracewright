@@ -103,6 +103,7 @@ export function wrapStream(stream, { context, chunk, done, fail }) {
 /** Stand-in for a recorded stream: yields the recorded chunks again. */
 export function replayStream(prior) {
   const out = {
+    controller: new AbortController(), // SDK helpers look at its signal
     async *[Symbol.asyncIterator]() {
       yield* structuredClone(prior.chunks ?? []);
     },

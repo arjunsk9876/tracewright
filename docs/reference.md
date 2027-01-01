@@ -226,11 +226,14 @@ Costs are estimates: cache writes use the 5-minute rate, and batch, fast mode an
 ## Recorded client calls
 
 Recorded: `messages.create`, `messages.parse` and `messages.stream` (also under `beta`), and OpenAI's
-`chat.completions.create` and `responses.create`, streaming included. The SDK's tool runner and OpenAI's
-`.stream()` helpers work but are not recorded. Inside a trace, `create` returns a plain promise, so
+`create`, `parse` and `stream` of `chat.completions` and `responses`, and `chat.completions.runTools`. Each call a helper
+makes is its own step. Wrap the functions you give `runTools` with `tool()` to record them too. Anthropic's tool runner
+works but is not recorded. Inside a trace, `create` returns a plain promise, so
 `.withResponse()` is only available outside one.
 
-Checked against `@anthropic-ai/sdk` 1.25.0 with a local stand-in for the API. The OpenAI SDK is not yet tested.
+OpenAI sends no token count for a chat stream unless you set `stream_options: { include_usage: true }`.
+
+Checked against `@anthropic-ai/sdk` 1.25.0 and `openai` 7.83.0, each with a local stand-in for the API.
 
 ## Instrument your agent
 
