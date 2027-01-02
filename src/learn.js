@@ -12,21 +12,83 @@ const hash = (text) => createHash('sha256').update(text).digest('hex');
 const isRun = (r) => r !== null && typeof r === 'object' && r.input !== undefined
   && (r.tools === undefined || (Array.isArray(r.tools) && r.tools.every((t) => typeof t?.name === 'string' && t.output !== undefined)));
 
+/** The text of a message or tool result, or undefined if it holds something else too, such as an image. */
+function plain(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content) && content.every((b) => b?.type === 'text' && typeof b.text === 'string')) return content.map((b) => b.text).join('');
+}
+
+const argsOf = (text) => {
+  try {
+    return JSON.parse(text || '{}');
+  } catch {
+    return text;
+  }
+};
+
 /**
- * Reads a log with one run per line: { input, answer, tools?: [{ name, input, output }], ok? }.
- * Returns { runs, broken, unanswered, wrong }: the runs that can be used, and how many lines were left out for each reason.
+ * Turns the chat messages of Claude or OpenAI into { input, answer, tools }. Or returns why it
+ * cannot be used, as a name that readLog counts, because a test made from it could be wrong.
+ */
+function fromMessages(messages) {
+  const asked = [];
+  const calls = [];
+  const returned = (id, content) => {
+    const call = calls.find((c) => c.id === id && !c.done); // ids can come back in a later round
+    if (call) Object.assign(call, { done: true, output: plain(content) });
+  };
+  for (const m of messages) {
+    if (typeof m?.role !== 'string' || m.role === 'function' || m.function_call) return 'broken';
+    const blocks = Array.isArray(m.content) ? m.content : [];
+    if (m.role === 'tool') returned(m.tool_call_id, m.content);
+    if (m.role === 'user') {
+      const results = blocks.filter((b) => b?.type === 'tool_result');
+      if (results.some((b) => b.is_error)) return 'failed';
+      for (const b of results) returned(b.tool_use_id, b.content ?? '');
+      if (!results.length) asked.push(plain(m.content));
+      else if (results.length < blocks.length) asked.push(plain(blocks.filter((b) => !results.includes(b))));
+    }
+    if (m.role === 'assistant') {
+      const made = [...blocks.filter((b) => b?.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, input: [b.input] })),
+        ...(Array.isArray(m.tool_calls) ? m.tool_calls : []).map((c) => ({ id: c?.id, name: c?.function?.name, input: [argsOf(c?.function?.arguments)] }))];
+      for (const call of made) {
+        if (typeof call.id !== 'string' || calls.some((c) => c.id === call.id && !c.done)) return 'broken'; // whose result is it?
+        calls.push(call);
+      }
+    }
+  }
+  if (!asked.length || asked.includes(undefined)) return 'broken';
+  if (asked.length > 1) return 'longer';
+  const last = messages.at(-1);
+  const blocks = Array.isArray(last.content) ? last.content : [{ type: 'text', text: last.content ?? '' }];
+  if (last.role !== 'assistant' || last.tool_calls?.length || blocks.some((b) => b?.type === 'tool_use')) return 'unanswered';
+  return { input: asked[0], answer: plain(blocks.filter((b) => b?.type === 'text')), tools: calls.map(({ name, input, output }) => ({ name, input, output })) };
+}
+
+/**
+ * Reads a log with one run per line: { input, answer, tools?: [{ name, input, output }], ok? }, or the chat messages of
+ * one run, as [...] or { messages: [...], ok? }.
+ * Returns { runs, broken, unanswered, wrong, longer, failed }: the runs that can be used, and how many lines were left out for each reason.
  */
 export function readLog(text) {
-  const log = { runs: [], broken: 0, unanswered: 0, wrong: 0 };
+  const log = { runs: [], broken: 0, unanswered: 0, wrong: 0, longer: 0, failed: 0 };
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let run;
+    let why;
     try {
       run = JSON.parse(line);
+      const messages = Array.isArray(run) ? run : run?.input === undefined && run?.messages;
+      if (Array.isArray(messages)) {
+        const made = run.ok === false ? 'wrong' : fromMessages(messages);
+        if (typeof made === 'string') why = made;
+        else run = made;
+      }
     } catch {
       // Counted below.
     }
-    if (!isRun(run)) log.broken++;
+    if (why) log[why]++;
+    else if (!isRun(run ?? null)) log.broken++;
     else if (run.ok === false) log.wrong++;
     else if (!textOf(run.answer ?? '').trim()) log.unanswered++;
     else log.runs.push(run);

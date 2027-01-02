@@ -185,6 +185,8 @@ npx shorn slim check.js --prove
 {"input": "How much is Pro?", "answer": "The Pro plan is $20 a month.", "tools": [{"name": "search_docs", "input": ["Pro"], "output": "Pro: $20 a month"}]}
 ```
 
+Saved Claude or OpenAI chats work too, as `{"messages": [...]}` with one question and its answer per line.
+
 ```
 Is this answer right?  (1 of 10)
   Q: How much is the Linen Shelf?

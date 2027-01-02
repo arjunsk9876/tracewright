@@ -135,6 +135,16 @@ To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }
 - `tools` and `ok` can be left out. Runs with `"ok": false` are skipped, and so are broken lines and runs without an answer. It tells you how many.
 - When a question is in the log more than once, the last answer with a value from a tool counts.
 
+**Chat logs.** A line can also be the messages of one run, in the format of Claude's Messages API or OpenAI's Chat Completions, as `[...]` or
+`{"messages": [...], "ok": true}`:
+
+- The user's message becomes the `input`, as text. If your agent is called with something else, change `agent` in `check.js`.
+- A tool's input is the arguments the model wrote, as one object: `search({ q: "Pro" })`. If your code calls the tool in another way, the saved
+  result is not found and the tool runs for real. Its output is the text the model got.
+- The last message must be the answer. If your log has a line for every model call, only the complete ones are used.
+- Chats where the user wrote more than once are skipped, and so are those with images or with a tool result marked `is_error`.
+- OpenAI's Responses format and its old `function_call` are not read.
+
 **What a good answer is.** An answer passes when it contains every number, name and date that the saved answer took from a tool, however
 it is written: $1,200.00 is 1200, and May 5 is 5 May. Questions without such a value are not used, but are in
 `check.cases.json` with an empty `must`, for you to fill in. You confirm ten examples. "No" leaves that

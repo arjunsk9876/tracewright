@@ -4,7 +4,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { casesFrom, learned, readLog, split } from '../src/learn.js';
+import { casesFrom, learned, readLog, saveRun, split } from '../src/learn.js';
+import { tool } from '../src/index.js';
+import { prove } from '../src/prove.js';
 import { contains, fromTools } from '../src/match.js';
 
 const run = (input, answer, output, more) => JSON.stringify({ input, answer, tools: [{ name: 'docs', input: ['x'], output }], ...more });
@@ -14,6 +16,79 @@ test('a log is read line by line, and lines that cannot be used are counted', ()
   const log = readLog([...good, '{"input": "torn', '[]', 'null', '{"answer": "no question"}', run('a', '', 'x'), JSON.stringify({ input: 'b' }),
     run('c', 'It is 5', '6', { ok: false }), JSON.stringify({ input: 'd', answer: 'x', tools: [{ name: 'docs' }] }), ''].join('\r\n'));
   assert.deepEqual([log.runs.length, log.broken, log.unanswered, log.wrong], [400, 5, 2, 1]);
+});
+
+const claude = (q, price, id = 'call_1') => [
+  { role: 'user', content: q },
+  { role: 'assistant', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Let me look.' }, { type: 'tool_use', id, name: 'search', input: { q } }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: `It costs $${price}.` }] }] },
+  { role: 'assistant', content: [{ type: 'text', text: `That is $${price}.` }] },
+];
+const openai = (q, price) => [
+  { role: 'system', content: 'You are a shop.' },
+  { role: 'user', content: [{ type: 'text', text: q }] },
+  { role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: 'search', arguments: JSON.stringify({ q }) } }, { id: 'b', type: 'function', function: { name: 'now', arguments: '' } }] },
+  { role: 'tool', tool_call_id: 'b', content: 'noon' },
+  { role: 'tool', tool_call_id: 'a', content: `It costs $${price}.` },
+  { role: 'assistant', content: `That is $${price}.` },
+];
+
+test('chat messages of Claude and OpenAI are read as runs', () => {
+  const read = (...lines) => readLog(lines.map((l) => JSON.stringify(l)).join('\n'));
+  const search = { name: 'search', input: [{ q: 'hat?' }], output: 'It costs $20.' };
+  assert.deepEqual(read(claude('hat?', 20), { messages: claude('hat?', 20), model: 'x' }).runs, Array(2).fill({ input: 'hat?', answer: 'That is $20.', tools: [search] }));
+  assert.deepEqual(read({ messages: openai('hat?', 20) }).runs, [{ input: 'hat?', answer: 'That is $20.', tools: [search, { name: 'now', input: [{}], output: 'noon' }] }]);
+
+  const counts = ({ runs, ...left }) => ({ runs: runs.length, ...left });
+  const none = { runs: 0, broken: 0, unanswered: 0, wrong: 0, longer: 0, failed: 0 };
+  // One line per model call: only the last one has the answer.
+  assert.deepEqual(counts(read(claude('a', 1).slice(0, 1), claude('a', 1).slice(0, 2), claude('a', 1).slice(0, 3), claude('a', 1))), { ...none, runs: 1, unanswered: 3 });
+  assert.deepEqual(counts(read([...claude('a', 1), ...claude('b', 2)])), { ...none, longer: 1 }, 'an agent that is asked one question cannot repeat a conversation');
+  assert.deepEqual(counts(read({ messages: claude('a', 1), ok: false })), { ...none, wrong: 1 });
+  const lost = claude('a', 1).filter((m, i) => i !== 2);
+  const image = [{ role: 'user', content: [{ type: 'image', source: {} }, { type: 'text', text: 'what is it?' }] }, { role: 'assistant', content: 'A hat.' }];
+  assert.deepEqual(counts(read([], [null], { messages: [] }, { messages: 'x' }, lost, image)), { ...none, broken: 6 });
+});
+
+test('a chat that could give a wrong test is left out', () => {
+  const read = (line) => {
+    const { runs, ...left } = readLog(JSON.stringify(line));
+    return runs[0] ?? Object.keys(left).find((why) => left[why]);
+  };
+  const use = (id, q) => ({ type: 'tool_use', id, name: 'search', input: { q } });
+  const result = (id, content, more) => ({ type: 'tool_result', tool_use_id: id, content, ...more });
+  const chat = (...turns) => turns.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content }));
+  const outputs = (run) => run.tools.map((t) => t.output);
+
+  // Some servers start counting again in every round.
+  assert.deepEqual(outputs(read(chat('two?', [use('0', 'hat')], [result('0', '$20')], [use('0', 'scarf')], [result('0', '$35')], 'Hat $20, scarf $35'))), ['$20', '$35']);
+  assert.deepEqual(outputs(read(chat('a?', [use('1', 'hat')], [result('1')], 'Nothing'))), ['']);
+  assert.equal(read(chat('two?', [use('0', 'a'), use('0', 'b')], [result('0', '1'), result('0', '2')], '1 and 2')), 'broken');
+  assert.equal(read(chat('two?', [use(undefined, 'a')], [result(undefined, '1')], '1')), 'broken');
+  assert.equal(read(chat('hat?', [use('1', 'hat')], [result('1', '$20'), { type: 'text', text: 'And the scarf?' }], 'It is $35.')), 'longer');
+  assert.equal(read(chat('hat?', [use('1', 'hat')], [result('1', [{ type: 'image', source: {} }, { type: 'text', text: '$20' }])], '$20')), 'broken');
+  assert.equal(read(chat('hat?', [use('1', 'hat')], [result('1', 'timeout after 30 seconds', { is_error: true })], 'It timed out after 30 seconds.')), 'failed');
+  assert.equal(read(chat('hat?', [{ type: 'text', text: 'Looking.' }, use('1', 'hat')])), 'unanswered');
+  assert.equal(read([{ role: 'user', content: 'a' }, { role: 'assistant', content: 'Looking.', tool_calls: [{ id: 'a', function: { name: 'x' } }] }]), 'unanswered');
+  assert.equal(read([{ role: 'user', content: 'a' }, { role: 'assistant', content: null, function_call: { name: 'x', arguments: '{}' } }, { role: 'function', name: 'x', content: '5' }, { role: 'assistant', content: '5' }]), 'broken');
+  // Lines in our own format stay as they were, whatever else they hold.
+  assert.equal(read({ input: 'q', answer: 'It is 5.', longer: true, messages: [] }).input, 'q');
+});
+
+test('a chat log is enough to prove a cut, and no tool runs for real', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
+  const search = tool('search', () => assert.fail('ran for real'));
+  const agent = async (q) => `That is ${(await search({ q })).match(/\$\d+/)?.[0]}.`;
+  const filler = 'Nothing of use is on this line.\n'.repeat(60);
+  try {
+    const log = Array.from({ length: 90 }, (_, i) => claude(`hat p${i}?`, 1000 + i)).map((m, i) => JSON.stringify(m).replace('It costs', JSON.stringify(`${filler}The hat p${i} costs`).slice(1, -1)));
+    const cases = [];
+    for (const c of casesFrom(readLog(log.join('\n')).runs)) cases.push({ run: await saveRun(dir, 'a', c), set: 'prove', must: c.must });
+    const report = await prove(agent, { cases, dir, pass: (a) => /\$1\d\d\d/.test(a) });
+    assert.deepEqual([report.verdict, report.realTools ?? []], ['SAFE', []]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test('an answer must contain the numbers, names and dates it took from a tool', () => {

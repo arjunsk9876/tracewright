@@ -683,10 +683,11 @@ function keepPrivate(paths) {
 
 async function runLearn(dir, [logFile, agentFile]) {
   if (!logFile || !agentFile) throw new Error('learn <log.jsonl> <agent.js>');
-  const { runs, broken, unanswered, wrong } = readLog(readFileSync(logFile, 'utf8'));
-  const left = [[broken, 'not a run'], [unanswered, 'no answer'], [wrong, 'marked as wrong']].filter(([n]) => n);
-  console.log(`${runs.length + broken + unanswered + wrong} runs read${left.length ? `, ${broken + unanswered + wrong} skipped (${left.map(([n, why]) => `${n} ${why}`).join(', ')})` : ''}`);
-  if (!runs.length) throw new Error(`no runs to learn from in ${logFile}. Each line must look like {"input": "...", "answer": "...", "tools": [{"name": "...", "input": [...], "output": "..."}]}`);
+  const { runs, broken, unanswered, wrong, longer, failed } = readLog(readFileSync(logFile, 'utf8'));
+  const left = [[broken, 'not a run'], [unanswered, 'no answer'], [wrong, 'marked as wrong'], [longer, 'with more than one question'], [failed, 'with a failed tool call']].filter(([n]) => n);
+  const skipped = broken + unanswered + wrong + longer + failed;
+  console.log(`${runs.length + skipped} runs read${left.length ? `, ${skipped} skipped (${left.map(([n, why]) => `${n} ${why}`).join(', ')})` : ''}`);
+  if (!runs.length) throw new Error(`no runs to learn from in ${logFile}. Each line must look like {"input": "...", "answer": "...", "tools": [{"name": "...", "input": [...], "output": "..."}]}, or hold the messages of one chat with Claude or OpenAI: {"messages": [...]}`);
 
   const casesName = 'check.cases.json';
   if (existsSync(casesName)) throw new Error(`${casesName} already exists, so nothing was written`);
