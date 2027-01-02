@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createMeter, empty, LIMITS, LimitReached, rerunner, spend } from './blame.js';
 import { defaultDir, loadRun } from './store.js';
 import { priceList } from './index.js';
+import { contains, textOf } from './match.js';
 
 /** Anything smaller than this (as JSON) is left as it is. */
 const MIN_CHARS = 200;
@@ -39,8 +40,9 @@ function best(parts, texts, asked, keep, neighbours) {
 /**
  * Shorten a tool result to the lines and list items that best match what the tool was asked for.
  * The shape stays the same. Where nothing matches, nothing is cut: there is no telling what matters.
+ * Shortened text ends with a line that says so, for an agent that can search again. Lists and JSON get none: code may read those.
  */
-export function shorten(value, args, keep) {
+export function shorten(value, args, keep, { note = true } = {}) {
   const asked = wordsOf(textsIn(args).join(' '));
   const walk = (v) => {
     if (!v || sizeOf(v) < MIN_CHARS) return v;
@@ -58,7 +60,11 @@ export function shorten(value, args, keep) {
         }
       }
       const parts = v.split(/(?<=\n|[.!?]\s)/);
-      return parts.length > keep ? best(parts, parts, asked, keep, true)?.join('') ?? v : v;
+      const kept = parts.length > keep ? best(parts, parts, asked, keep, true) : null;
+      if (!kept) return v;
+      const text = kept.join('');
+      const short = note ? `${text.trimEnd()}\n[${parts.length - kept.length} of ${parts.length} lines were left out. Other search words may find them.]` : text;
+      return sizeOf(short) < sizeOf(v) ? short : v;
     }
     if (Array.isArray(v)) {
       const items = v.length > keep ? best(v, v.map((x) => textsIn(x).join(' ')), asked, keep, false) ?? v : v;
@@ -85,6 +91,47 @@ export function readRules(source) {
   }
   return rules;
 }
+
+const resultsOf = (spans, name) => spans.filter((s) => s.kind === 'tool' && s.name === name && s.status === 'ok' && !s.stream);
+
+/** What the model gets to see of a recorded result under a rule, without the note about what was cut. */
+const underRule = (s, rule) => (rule.off ? rule.returns : shorten(s.output, s.input, rule.keep, { note: false }));
+
+/** Does the rule change anything in this run? */
+export const changes = (spans, name, rule) => resultsOf(spans, name).some((s) => rule.off || sizeOf(underRule(s, rule)) < sizeOf(s.output));
+
+/** The tools in these steps, biggest results first: that is where the tokens are. */
+export function toolsBySize(spans) {
+  const sizes = new Map();
+  for (const s of spans) {
+    if (s.kind === 'tool' && s.status === 'ok' && !s.stream) sizes.set(s.name, (sizes.get(s.name) ?? 0) + sizeOf(s.output));
+  }
+  return [...sizes.keys()].sort((a, b) => sizes.get(b) - sizes.get(a));
+}
+
+/** The rules to try for a tool, the biggest cut first. */
+export function optionsFor(name, spans, { off, freeze }) {
+  const keeps = LEVELS.map((keep) => ({ keep })).filter((rule) => changes(spans, name, rule));
+  // A tool can only be replaced by one empty value, so its results must all have the same shape.
+  const empties = new Set(resultsOf(spans, name).map((s) => JSON.stringify(empty(s.output))));
+  if (!off || freeze.includes(name) || empties.size !== 1 || [...empties][0] === undefined) return keeps;
+  return [{ off: true, returns: JSON.parse([...empties][0]) }, ...keeps];
+}
+
+/** Does a value that the answer needs disappear from what this tool returned in the run? Costs nothing: no model is asked. */
+export function loses(spans, name, rule, must) {
+  const results = resultsOf(spans, name);
+  const all = (outputs) => outputs.map(textOf).join('\n');
+  const before = all(results.map((s) => s.output));
+  const after = all(results.map((s) => underRule(s, rule)));
+  return must.some((value) => contains(before, value) && !contains(after, value));
+}
+
+/** Every rule one step less: `easier` holds what is left to try for each tool. One with nothing left gets its full result back. */
+export const ease = (tools, easier) => Object.fromEntries(Object.keys(tools).flatMap((name) => {
+  const rule = easier.get(name).shift();
+  return rule ? [[name, rule]] : [];
+}));
 
 /**
  * Find how short each tool's results can be while the agent still passes. With `off`, first try without the tool
@@ -128,35 +175,16 @@ export async function slim(agent, {
     return (await once()) ?? ((await once()) && once());
   };
 
-  const resultsOf = (spans, name) => spans.filter((s) => s.kind === 'tool' && s.name === name && s.status === 'ok' && !s.stream);
-
-  /** Did the rule change anything in this run? */
-  const changes = (spans, name, rule) => resultsOf(spans, name).some((s) => rule.off || sizeOf(shorten(s.output, s.input, rule.keep)) < sizeOf(s.output));
-
-  /** The rules to try for a tool, the biggest cut first. */
-  const optionsFor = (name) => {
-    const spans = cases.flatMap((c) => c.base.spans);
-    const keeps = LEVELS.map((keep) => ({ keep })).filter((rule) => changes(spans, name, rule));
-    // A tool can only be replaced by one empty value, so its results must all have the same shape.
-    const empties = new Set(resultsOf(spans, name).map((s) => JSON.stringify(empty(s.output))));
-    if (!off || freeze.includes(name) || empties.size !== 1 || [...empties][0] === undefined) return keeps;
-    return [{ off: true, returns: JSON.parse([...empties][0]) }, ...keeps];
-  };
-
   let before;
   try {
     onStep?.({ verdict: 'original', runs: times * cases.length });
     before = await measure({ tools: {} });
     if (!before.passed) return report({ before, reason: 'the agent never passes, so there is nothing to compare with' });
 
-    const sizes = new Map();
-    for (const s of cases.flatMap((c) => c.base.spans)) {
-      if (s.kind === 'tool' && s.status === 'ok' && !s.stream) sizes.set(s.name, (sizes.get(s.name) ?? 0) + sizeOf(s.output));
-    }
+    const recorded = cases.flatMap((c) => c.base.spans);
     const easier = new Map(); // what is left to try for each tool
-    // Biggest first: that is where the tokens are.
-    for (const name of [...sizes.keys()].sort((a, b) => sizes.get(b) - sizes.get(a))) {
-      const options = optionsFor(name);
+    for (const name of toolsBySize(recorded)) {
+      const options = optionsFor(name, recorded, { off, freeze });
       if (!options.length) continue;
       let verdict = 'needed';
       for (const [i, rule] of options.entries()) {
@@ -184,11 +212,7 @@ export async function slim(agent, {
     onStep?.({ verdict: 'final check', runs: times * cases.length });
     let after = await measure(rules);
     while (after.passed < before.passed) {
-      // A tool with nothing left to try gets its full result back.
-      const eased = Object.fromEntries(Object.keys(rules.tools).flatMap((name) => {
-        const rule = easier.get(name).shift();
-        return rule ? [[name, rule]] : [];
-      }));
+      const eased = ease(rules.tools, easier);
       if (!Object.keys(eased).length) break;
       onStep?.({ verdict: 'eased', passed: after.passed, runs: times * cases.length });
       rules.tools = eased;

@@ -90,6 +90,8 @@ and `unwrapped` in the report. They are left out when empty.
 **What is kept.** Text is split into lines and sentences, lists into items. The ones sharing the most words with the
 tool's arguments stay, in their original order, and rare words count for more. JSON stays valid and objects keep their
 fields. Results under 200 characters are never cut, nor are results where no word matches. A short page or list has nothing to cut.
+Shortened text ends with a line like `[120 of 150 lines were left out. Other search words may find them.]`, so an agent that
+picks its own tools can search again. Lists and JSON get no such line, because your code may read them.
 
 **How it is tested.** The original agent runs `--times` times per input (default 5). Then each tool, biggest results
 first, is tried with 30 and 100 lines or items, and the first size that passes on every input is kept. One miss is
@@ -105,7 +107,8 @@ least as often as the original, on fewer tokens. Models are asked again each tim
   Put questions of every kind you expect in `inputs`.
 - **Shorter is not always cheaper.** An agent that picks its own tools may search again when it gets less. If that
   costs more than it saves, nothing is saved to the file.
-- A few runs can miss a small drop. Use a higher `--times` before you rely on it.
+- **It is a quick test, not proof.** With 10 runs each, a cut that drops an agent from 95% to 80% still passes about one time in
+  four. To be sure, [prove it](#proving-a-cut).
 - Only tools wrapped with `tool()` are shortened, and code that reads the result itself gets the short one too.
 - Recordings keep the full result. What the model got is in the input of its call.
 
@@ -118,6 +121,62 @@ are not removed: `prune` lists them.
 Options: `--off`, `--times n`, `--max-cost usd`, `--run id`, `--json`. In code: `slim(agent, { runs, pass, times, freeze, off, maxCost })`
 returns `{ ok, rules, before, after }`. `useSlim(rules)` takes a path, a file URL or the rules; `useSlim(null)` turns it off.
 To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }`.
+
+## Learning from logs
+
+`shorn learn <log.jsonl> <agent.js>` writes `check.js` and `check.cases.json` from saved runs. One run per line:
+
+```json
+{"input": "How much is Pro?", "answer": "The Pro plan is $20 a month.", "tools": [{"name": "search_docs", "input": ["Pro"], "output": "Pro: $20 a month"}], "ok": true}
+```
+
+- `input` is what your agent is called with. A tool's `name` must be the one you give `tool()`, and its `input` the list of arguments.
+  If they differ, the saved result is not found and the tool runs for real.
+- `tools` and `ok` can be left out. Runs with `"ok": false` are skipped, and so are broken lines and runs without an answer. It tells you how many.
+- When a question is in the log more than once, the last answer counts.
+
+**What a good answer is.** An answer passes when it contains every number, name and date that the saved answer took from a tool, however
+it is written: $1,200.00 is 1200, and May 5 is 5 May. Questions without such a value are left out. You confirm ten examples. "No" leaves that
+question out, "edit" lets you type what the answer must contain, and "skip" leaves it as it is. Nothing is written before the last one.
+To change more, edit `check.cases.json`, or export your own `pass(answer, question)` from `check.js`.
+
+**Two sets.** A quarter of the questions is for choosing cuts, and the rest is for proving them, so a cut is never tested on
+questions it was chosen with. The split is random, but always the same for the same questions. The other commands use only the first set.
+
+The tool results are saved in `.shorn/` like recorded runs. Both files hold what your users asked, so they are added to `.gitignore`.
+
+## Proving a cut
+
+`shorn slim <check.js> --prove` says whether shorter tool results are safe.
+
+1. **The free check.** Each size is tried on the saved results of the first set. A size that loses a needed value even once is dropped.
+   No model is asked. This needs a check file from `shorn learn`.
+2. **Pairs.** The original and the cut agent answer the same question, a new one for each pair. After each pair it looks at the score so far.
+
+| | |
+|---|---|
+| `SAFE` | 95% sure that the pass rate drops by less than 10 points. The cuts are saved to `<check file>.slim.json` |
+| `WORSE` | the cut agent gives fewer good answers. It cuts less, and tries once more on new questions if enough are left |
+| `NOT PROVEN` | the questions or the money ran out, a model call failed, or the original agent fails too often to compare with |
+
+**What SAFE does not promise**
+
+- It is about questions like the ones in your log. It says nothing about new kinds of questions.
+- A bad answer that still contains the right number passes. So does a wrong saved answer that you did not notice.
+- A drop of less than the limit is possible. Use `--limit 5` for a stricter one. That needs more questions and about twice the pairs.
+- About 1 in 20 cuts that really are as bad as the limit can still be called SAFE. For worse ones it is far less.
+
+**How many questions.** 10 points takes at least 83 pairs, so about 110 questions in the log. 5 points takes 157 pairs, and 20 points 47. It stops
+after about 2.4 times that many: 200 pairs for 10 points.
+
+**What it costs.** It shows the most it will spend, and asks. That is what the recorded runs cost times the number of runs, or $1 for
+runs from a log, which hold no cost. `--max-cost` sets it. If the first pairs show that the money is not enough, it stops and says how much is.
+Models without a known price are not counted: [set one](#your-plans-and-costs) first.
+
+Four runs go at the same time. Use `--parallel 1` if your agent keeps something in memory between questions. The verdict does not depend on it.
+
+Options: `--limit points`, `--parallel n`, `--yes`, `--off`, `--max-cost usd`, `--json` (with `--yes`). In code:
+`prove(agent, { cases, pass, freeze, off, limit, parallel, maxCost, confirm })`, with `limit: 0.1` for 10 points.
 
 ## Facts
 

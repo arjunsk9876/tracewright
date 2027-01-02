@@ -230,7 +230,7 @@ test('audit says what to do, and writes nothing next to the check file', () => {
     const before = readdirSync('examples');
     const good = audit('examples/agent.js').stdout;
     assert.match(good, /6 of 6 runs passed\nuses tools  2 of 2 values/);
-    assert.match(good, /70% fewer\)\n\nwhat to do:\n  1\. save those tokens, without search_news, fetch_reviews:\n       shorn slim examples\/agent\.js --off/);
+    assert.match(good, /68% fewer\)\n\nwhat to do:\n  1\. save those tokens, without search_news, fetch_reviews:\n       shorn slim examples\/agent\.js --off/);
     assert.match(audit('examples/memory.js').stdout, /not always use its tools for Canberra.*\n       shorn facts examples\/memory\.js --fix/);
     const json = JSON.parse(audit('examples/agent.js', '--json').stdout);
     assert.equal(json.reruns, json.flaky.reruns + json.facts.reruns + json.slim.reruns);

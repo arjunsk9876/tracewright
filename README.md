@@ -60,7 +60,7 @@ node src/cli.js audit examples/agent.js
 ```
 reliable    6 of 6 runs passed
 uses tools  2 of 2 values in the answers followed the tools
-tokens      1204 per run, and 365 would do (70% fewer)
+tokens      1204 per run, and 381 would do (68% fewer)
 
 what to do:
   1. save those tokens, without search_news, fetch_reviews:
@@ -149,8 +149,8 @@ node src/cli.js slim examples/agent.js --off
   not needed   tool fetch_reviews: switched off
 
 before  10 of 10 passed  1203 tok per run  $0.0025
-after   10 of 10 passed  364 tok per run  $0.0008
-70% fewer tokens
+after   10 of 10 passed  381 tok per run  $0.0008
+68% fewer tokens
 ```
 
 `--off` also tries each tool switched off. Without it, `slim` only shortens. Put tools that save, send or change
@@ -165,6 +165,49 @@ useSlim('check.slim.json');
 
 "Best" means the lines that share words with what the tool was asked for. No extra model call is made. Other questions
 may need lines that get cut, so [use varied inputs](docs/reference.md#slim).
+
+## Have logs? Prove it is safe
+
+A few passing runs are a quick test, not proof. With about 110 saved questions from real use, Shorn can write the tests for you and
+tell you if shorter results are safe. Try it with a made-up shop, which costs nothing. Run this in an empty folder:
+
+```bash
+npm init -y && npm pkg set type=module && npm install getshorn
+curl -O https://raw.githubusercontent.com/arjunsk9876/shorn/main/examples/shop.js
+node shop.js > logs.jsonl          # 120 questions, as if customers had asked them
+npx shorn learn logs.jsonl shop.js
+npx shorn slim check.js --prove
+```
+
+`learn` takes one run per line, and shows you ten answers to confirm:
+
+```json
+{"input": "How much is Pro?", "answer": "The Pro plan is $20 a month.", "tools": [{"name": "search_docs", "input": ["Pro"], "output": "Pro: $20 a month"}]}
+```
+
+```
+Is this answer right?  (1 of 10)
+  Q: How much is the Linen Shelf?
+  A: The Linen Shelf costs $369.
+  must contain: 369
+  [y] yes   [n] wrong answer   [e] edit   [s] skip
+```
+
+`slim --prove` first drops every cut that loses a needed value in your saved results, without asking a model. Then the original and the cut
+agent answer the same questions side by side until it is clear. It asks before it spends anything:
+
+```
+free check  search_products at 30 lines loses the answer in 0 of 30 runs
+testing     up to 90 pairs, for at most $1.00. Models without a known price are not counted
+            Continue? [y/n] y
+
+SAFE        55% fewer tokens
+            95% sure the pass rate drops by less than 10 points, on questions like these
+            83 pairs: original 83 passed, cut 83 passed
+```
+
+The other answers are `WORSE` and `NOT PROVEN`. [What SAFE promises, and what it does not](docs/reference.md#proving-a-cut).
+Your logs stay on your machine: only your agent's own model sees the questions.
 
 ## Is it using your tools, or its memory?
 

@@ -1,6 +1,6 @@
 {
   "name": "getshorn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Find out which steps your LLM agent does not need, and which one makes it fail, by rerunning it.",
   "keywords": [
     "llm",

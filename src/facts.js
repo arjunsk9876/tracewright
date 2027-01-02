@@ -1,20 +1,8 @@
 import { MODEL_CALLS } from './index.js';
 import { createMeter, LimitReached, LIMITS, rerunner } from './blame.js';
 import { defaultDir, loadRun } from './store.js';
-import { changeDate, changeYear, datesIn, hasDate, otherDate, outsideDates, sameDate, withoutDates } from './dates.js';
-
-// Whole numbers and decimals that stand alone: not part of a word, a date, a time or a version.
-const NUMBER = /(?<![\p{L}\d_]|\d[.,:/-])\d+(?:,\d{3})*(?:\.\d+)?(?![\p{L}\d_]|[.,:/-]\d)/gu;
-
-const textOf = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '');
-/** One way to write a number: "1,200.50" and "1200.5" are the same. */
-const plainNumber = (text) => text.replaceAll(',', '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-const plainNumbers = (text) => (withoutDates(text).match(NUMBER) ?? []).map(plainNumber);
-/** Every number, and the year of every date. */
-const numbersIn = (v) => {
-  const text = textOf(v);
-  return new Set([...plainNumbers(text), ...datesIn(text).flatMap(({ options }) => (options[0].y ? [String(options[0].y)] : []))]);
-};
+import { changeDate, changeYear, hasDate, otherDate, outsideDates } from './dates.js';
+import { escaped, fromTools, hasWord, NUMBER, numbersIn, plainNumber, textOf } from './match.js';
 
 const shift = (text, by) => text.replace(/\d/g, (d, i) => String((Number(d) + by) % 10 || (i === 0 ? 1 : 0)));
 const isYear = (number) => /^(?:19|20)\d\d$/.test(number);
@@ -54,58 +42,7 @@ const changeNumber = (value, number, other) => mapValue(
   (n) => (String(Math.abs(n)) === number ? Math.sign(n) * Number(other) : n),
 );
 
-// A capitalised word with a small letter in it: Priya, GitHub, O'Brien. Not API, Don't or Node.js.
-const NAME = /(?<![\p{L}\d_])(?=\p{Lu}[\p{L}\d]*\p{Ll}|\p{Lu}['’])\p{Lu}[\p{L}\d]*(?:['’-]\p{Lu}[\p{L}\d]*)*(?![\p{L}\d_]|['’](?!s(?!\p{L}))\p{L}|\.\p{L})/gu;
-const NOT_NAMES = new Set(`the this that these those there it its you your we our they their he she his her if for from in on at to as
-  by an and or but so no not yes all any each when where what who how why with is are was can will please note sorry
-  monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september
-  october november december`.split(/\s+/));
 const STAND_INS = ['Marlow', 'Kestrel', 'Tindall', 'Brennick', 'Osterly', 'Halden', 'Corvane', 'Wexley'];
-
-const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const hasWord = (text, word, flags = 'u') => new RegExp(`(?<![\\p{L}\\d_])${escaped(word)}(?![\\p{L}\\d_])`, flags).test(text);
-
-/** Runs of capitalised words, each as [{ word, at }]. */
-function capitalised(text) {
-  const runs = [];
-  let end = -1;
-  for (const { 0: word, index: at } of text.matchAll(NAME)) {
-    if (at === end + 1 && text[end] === ' ') runs.at(-1).push({ word, at });
-    else runs.push([{ word, at }]);
-    end = at + word.length;
-  }
-  return runs;
-}
-
-/** Words that are capitalised where a sentence does not start, or that are a whole value in some data. */
-const midSentence = (text) => new Set(capitalised(text).flatMap((run) => run.filter(({ word, at }, i) =>
-  i > 0 || /[\p{L}\d,;:(&] $/u.test(text.slice(Math.max(0, at - 2), at))
-  || (text[at - 1] === '"' && text[run.at(-1).at + run.at(-1).word.length] === '"')).map(({ word }) => word)));
-
-/** Names in the answer that a tool result also has, longest first match: "Ask Priya Shah" gives "Priya Shah". */
-function namesFrom(answer, sources, question) {
-  const all = [answer, ...sources];
-  const sure = new Set(all.flatMap((text) => [...midSentence(text)]));
-  const usable = (word) => !NOT_NAMES.has(word.toLowerCase()) && !hasWord(question, word, 'iu')
-    // A word that is also written small is a plain word. "priya@acme.com" does not count.
-    && !all.some((text) => new RegExp(`(?<![\\p{L}\\d_@./-])${escaped(word.toLowerCase())}(?![\\p{L}\\d_@/-])`, 'u').test(text));
-  const names = new Set();
-  for (const run of capitalised(answer)) {
-    const words = run.map(({ word }) => word);
-    for (let i = 0; i < words.length; i++) {
-      for (let to = Math.min(words.length, i + 4); to > i; to--) {
-        const part = words.slice(i, to);
-        const name = part.join(' ');
-        if (!part.every(usable) || !part.some((w) => sure.has(w)) || !sources.some((text) => hasWord(text, name))) continue;
-        names.add(name);
-        i = to - 1;
-        break;
-      }
-    }
-  }
-  // "Priya" is already tested by "Priya Shah".
-  return [...names].filter((name) => ![...names].some((other) => other !== name && hasWord(other, name)));
-}
 
 /** Swaps every word of a name, so "Priya", "Priya Shah" and "priya@acme.com" all stay in step. */
 function changeName(value, words, others) {
@@ -119,57 +56,37 @@ function changeName(value, words, others) {
 
 /** What to change in the tool results, and how to recognise the old and the new value in a text. */
 function candidates(answer, results, input) {
-  const from = (has) => [...new Set(results.filter((s) => has(textOf(s.output))).map((s) => s.name))];
-  const list = [];
-  const unsourced = [];
-
-  const asked = numbersIn(input ?? '');
-  const taken = new Set([...asked, ...numbersIn(answer), ...results.flatMap((s) => [...numbersIn(s.output)])]);
-  for (const number of new Set(plainNumbers(textOf(answer)))) {
-    if (asked.has(number)) continue; // repeating the question proves nothing
-    const old = (text) => numbersIn(text).has(number);
-    const tools = from(old);
-    if (!tools.length) unsourced.push(number);
-    const changed = tools.length ? otherThan(number, taken) : null;
-    if (!changed) continue;
-    list.push({
-      kind: 'number', value: number, changedTo: changed, tools, old,
-      fresh: (text) => numbersIn(text).has(changed), edit: (v) => changeNumber(v, number, changed),
-    });
-  }
-
-  const sources = results.map((s) => textOf(s.output));
-  const texts = [textOf(answer), textOf(input ?? ''), ...sources];
-
-  const dates = [];
-  for (const { raw, options, write } of datesIn(textOf(answer))) {
-    if (options.some((o) => hasDate(textOf(input ?? ''), o))) continue;
-    const date = options.find((o) => sources.some((text) => hasDate(text, o)));
-    if (!date) unsourced.push(raw);
-    else if (!dates.some((d) => sameDate(d.date, date))) dates.push({ raw, date, write });
-  }
-  for (const { raw, date, write } of dates) {
-    const other = otherDate(date, texts);
-    if (!other) continue;
-    const old = (text) => hasDate(text, date);
-    list.push({
-      kind: 'date', value: raw, changedTo: write({ ...date, ...other }), tools: from(old), old,
-      fresh: (text) => hasDate(text, other), edit: (v) => mapValue(v, (text) => changeDate(text, date, other)),
-    });
-  }
-
+  const tools = (has) => [...new Set(results.filter((s) => has(textOf(s.output))).map((s) => s.name))];
+  const { found, unsourced } = fromTools(answer, results.map((s) => s.output), input);
+  const texts = [answer, input ?? '', ...results.map((s) => s.output)].map(textOf);
+  const taken = new Set(texts.flatMap((text) => [...numbersIn(text)]));
   const free = STAND_INS.filter((word) => !texts.some((text) => hasWord(text, word, 'iu')));
-  for (const name of namesFrom(withoutDates(textOf(answer)), sources, textOf(input ?? ''))) {
-    const words = [...new Set(name.split(' '))];
-    if (free.length < words.length) continue;
-    const others = free.slice(0, words.length);
-    const swapped = changeName(name, words, others);
-    list.push({
-      kind: 'name', value: name, changedTo: swapped, tools: from((text) => hasWord(text, name)),
-      old: (text) => words.some((w) => hasWord(text, w)), fresh: (text) => others.some((w) => hasWord(text, w)),
-      edit: (v) => changeName(v, words, others),
-    });
-  }
+  const change = {
+    number({ value, has }) {
+      const changed = otherThan(value, taken);
+      return changed && { changedTo: changed, old: has, fresh: (text) => numbersIn(text).has(changed), edit: (v) => changeNumber(v, value, changed) };
+    },
+    date({ has, date, write }) {
+      const other = otherDate(date, texts);
+      return other && {
+        changedTo: write({ ...date, ...other }), old: has, fresh: (text) => hasDate(text, other),
+        edit: (v) => mapValue(v, (text) => changeDate(text, date, other)),
+      };
+    },
+    name({ value }) {
+      const words = [...new Set(value.split(' '))];
+      if (free.length < words.length) return null;
+      const others = free.slice(0, words.length);
+      return {
+        changedTo: changeName(value, words, others), old: (text) => words.some((w) => hasWord(text, w)),
+        fresh: (text) => others.some((w) => hasWord(text, w)), edit: (v) => changeName(v, words, others),
+      };
+    },
+  };
+  const list = found.flatMap((f) => {
+    const changed = change[f.kind](f);
+    return changed ? [{ kind: f.kind, value: f.value, tools: tools(f.has), ...changed }] : [];
+  });
   // If the old value would still be there, as a key for example, an answer that has it proves nothing.
   return { list: list.filter(({ old, edit }) => !results.some((s) => old(textOf(edit(s.output))))), unsourced };
 }

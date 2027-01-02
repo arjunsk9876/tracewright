@@ -1,0 +1,124 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { casesFrom, learned, readLog, split } from '../src/learn.js';
+import { contains, fromTools } from '../src/match.js';
+
+const run = (input, answer, output, more) => JSON.stringify({ input, answer, tools: [{ name: 'docs', input: ['x'], output }], ...more });
+
+test('a log is read line by line, and lines that cannot be used are counted', () => {
+  const good = Array.from({ length: 400 }, (_, i) => run(`q${i}`, `It is ${i + 1000}.`, `${i + 1000}`));
+  const log = readLog([...good, '{"input": "torn', '[]', 'null', '{"answer": "no question"}', run('a', '', 'x'), JSON.stringify({ input: 'b' }),
+    run('c', 'It is 5', '6', { ok: false }), JSON.stringify({ input: 'd', answer: 'x', tools: [{ name: 'docs' }] }), ''].join('\r\n'));
+  assert.deepEqual([log.runs.length, log.broken, log.unanswered, log.wrong], [400, 5, 2, 1]);
+});
+
+test('an answer must contain the numbers, names and dates it took from a tool', () => {
+  const must = (answer, output, input = '?') => fromTools(answer, [output], input).found.map((f) => f.value);
+  assert.deepEqual(must('The Pro plan is $20 a month.', 'Pro: $20 a month', 'How much is Pro?'), ['20']);
+  assert.deepEqual(must('Ask Priya Shah before 5 May 2026.', { owner: 'Priya Shah', until: '2026-05-05' }), ['5 May 2026', 'Priya Shah']);
+  assert.deepEqual(must('I do not know 77.', 'nothing'), []);
+  for (const [text, value, yes] of [
+    ['It costs $1,200.00', '1200', true], ['It costs $12000', '1200', false], ['On May 5, 2026', '5 May 2026', true], ['On May 6, 2026', '5 May 2026', false],
+    ['ask priya shah', 'Priya Shah', true], ['Priyanka', 'Priya', false], ['You can not get a Refund.', 'refund', true], ['It is $20.', '$20', true],
+  ]) assert.equal(contains(text, value), yes, `${value} in "${text}"`);
+});
+
+test('questions are split the same way every time, and none is in both parts', () => {
+  const cases = casesFrom(readLog(Array.from({ length: 396 }, (_, i) => run(`q${i % 390}`, `It is ${i + 1000}.`, `${i + 1000}`)).join('\n')).runs);
+  assert.equal(cases.length, 390);
+  assert.deepEqual(cases.find((c) => c.input === 'q0').must, ['1390'], 'the last answer counts');
+  const parts = split(cases);
+  const names = (set) => parts.filter((c) => c.set === set).map((c) => c.input);
+  assert.deepEqual([names('choose').length, names('prove').length, new Set([...names('choose'), ...names('prove')]).size], [98, 292, 390]);
+  assert.deepEqual(split([...cases].reverse()), parts);
+  assert.notDeepEqual(names('choose').slice(0, 5), ['q0', 'q1', 'q2', 'q3', 'q4']);
+  const sizes = (n) => split(cases.slice(0, n)).filter((c) => c.set === 'prove').length;
+  assert.deepEqual([sizes(100), sizes(40), sizes(4)], [83, 30, 3], 'enough to prove with comes first');
+});
+
+/** A project with the example shop agent and a log of its runs. */
+async function project(work, change = (lines) => lines) {
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
+  try {
+    mkdirSync(join(dir, 'node_modules'));
+    symlinkSync(resolve('.'), join(dir, 'node_modules/getshorn'), 'dir');
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(dir, '.gitignore'), 'node_modules/');
+    copyFileSync('examples/shop.js', join(dir, 'shop.js'));
+    const log = execFileSync(process.execPath, ['shop.js'], { cwd: dir, encoding: 'utf8' }).trim().split('\n');
+    writeFileSync(join(dir, 'logs.jsonl'), change(log).join('\n'));
+    // From here on the real tool is broken: only the saved results can answer.
+    writeFileSync(join(dir, 'shop.js'), readFileSync(join(dir, 'shop.js'), 'utf8').replace('const product = products.find', "throw new Error('the real tool ran');\n  const product = products.find"));
+    const { SHORN_DIR, ...env } = process.env;
+    const shorn = (args, input = '') => spawnSync(process.execPath, [resolve('src/cli.js'), ...args], { cwd: dir, input, encoding: 'utf8', env });
+    await work({ dir, shorn, read: (name) => readFileSync(join(dir, name), 'utf8') });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('from a log to a verdict, with no tool running for real', () => project(async ({ dir, shorn, read }) => {
+  const stopped = shorn(['learn', 'logs.jsonl', 'shop.js'], 'y\ny\n');
+  assert.match(stopped.stderr, /nothing was written/);
+  assert.ok(!existsSync(join(dir, 'check.js')) && !existsSync(join(dir, 'check.cases.json')) && !existsSync(join(dir, '.shorn')));
+
+  const made = shorn(['learn', 'logs.jsonl', 'shop.js'], `n\nwhat\ny\ne\n$${'1'} | Armchair\ns\n${'y\n'.repeat(6)}`);
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(made.stdout, /121 runs read, 1 skipped \(1 not a run\)\n120 different questions/);
+  assert.match(made.stdout, /1 of these 10 answers were wrong/);
+  assert.match(made.stdout, /30 questions to choose cuts, 89 to prove them/);
+  assert.match(made.stdout, /Your log has: search_products/);
+  assert.equal(read('.gitignore'), 'node_modules/\n.shorn/\ncheck.cases.json\n');
+  const cases = JSON.parse(read('check.cases.json'));
+  const first = made.stdout.match(/\(1 of 10\)\n  Q: (.*)/)[1];
+  const third = made.stdout.match(/\(3 of 10\)\n  Q: (.*)/)[1];
+  assert.ok(!cases.some((c) => c.input === first), 'a wrong answer is left out');
+  assert.deepEqual(cases.find((c) => c.input === third).must, ['$1', 'Armchair']);
+  assert.match(shorn(['learn', 'logs.jsonl', 'shop.js']).stderr, /already exists/);
+
+  const no = shorn(['slim', 'check.js', '--prove'], 'n\n');
+  assert.match(no.stdout, /free check +search_products at 30 lines loses the answer in 0 of 30 runs[^]*up to 89 pairs, for at most \$1\.00[^]*NOT PROVEN +nothing was run/);
+
+  writeFileSync(join(dir, 'check.cases.json'), read('check.cases.json').replace('["$1","Armchair"]', '["costs"]'));
+  const yes = shorn(['slim', 'check.js', '--prove', '--yes']);
+  assert.match(yes.stdout, /SAFE +\d+% fewer tokens\n +95% sure the pass rate drops by less than 10 points[^]*83 pairs: original 83 passed, cut 83 passed\n[^]*Saves \$[\d.]+ per 1,000 runs/, yes.stdout + yes.stderr);
+  assert.doesNotMatch(yes.stdout, /ran for real/);
+  assert.deepEqual(JSON.parse(read('check.slim.json')), { tools: { search_products: { keep: 30 } } });
+
+  // Plain slim leaves the questions alone that are kept for proving.
+  const quick = JSON.parse(shorn(['slim', 'check.js', '--times', '1', '--json']).stdout);
+  assert.equal(quick.inputs, 30);
+}, (log) => [...log, '{"input": "torn']));
+
+test('with 40 questions it says so at once, and offers a bigger limit', () => project(({ shorn }) => {
+  assert.match(shorn(['learn', 'logs.jsonl', 'shop.js'], 'y\n'.repeat(10)).stdout, /too few to prove/);
+  const { stdout } = shorn(['slim', 'check.js', '--prove']);
+  assert.match(stdout, /NOT PROVEN +a limit of 10 points needs 83 questions to prove a cut with, and there are 30\n +nothing was run/);
+  assert.doesNotMatch(stdout, /testing/);
+}, (log) => log.slice(0, 40)));
+
+test('tool names in a log cannot put code into the check file', () => project(({ shorn, read }) => {
+  assert.equal(shorn(['learn', 'logs.jsonl', 'shop.js'], 'y\n'.repeat(10)).status, 0);
+  const code = read('check.js').split(/[\n\r\u2028\u2029]/).filter((l) => l.includes('process.exit'));
+  assert.ok(code.length === 1 && code[0].startsWith('//'), code.join('\n'));
+}, (log) => log.slice(0, 20).map((l) => JSON.stringify({ ...JSON.parse(l), tools: [...JSON.parse(l).tools, { name: 'a\u2028process.exit(9)\n//', output: '' }] }))));
+
+test('a cases file that was edited wrongly is refused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
+  const file = join(dir, 'c.json');
+  const load = (cases) => (writeFileSync(file, JSON.stringify(cases)), learned(file));
+  try {
+    assert.throws(() => load([{ input: 'a', must: [], set: 'prove' }]), /must look like/);
+    assert.throws(() => load([{ input: 'a', must: ['1'], set: 'both' }]), /must look like/);
+    assert.throws(() => load([{ input: 'a', must: ['1'], set: 'prove' }, { input: 'a', must: ['1'], set: 'choose' }]), /twice/);
+    const { pass } = load([{ input: 'a', must: ['1', 'Ann'], set: 'prove' }]);
+    assert.deepEqual([pass('Ann has 1', 'a'), pass('Ann has 2', 'a'), pass(null, 'a')], [true, false, false]);
+    assert.throws(() => pass('x', 'b'), /not in the cases file/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});

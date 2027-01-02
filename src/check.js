@@ -51,8 +51,7 @@ export async function check(agent, {
     const out = { passed: 0, total: 0, failed: [] };
     const runs = [];
     while (out.total < n) {
-      meter.check();
-      meter.reruns++;
+      meter.start();
       let id;
       let ok = false;
       try {

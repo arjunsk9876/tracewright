@@ -31,16 +31,25 @@ export function createMeter({ maxCost, maxReruns }) {
     reruns: 0,
     spent: 0,
     unpriced: 0,
-    check() {
-      if (this.spent >= maxCost) throw new LimitReached(`stopped at the $${maxCost} spending limit`);
+    running: 0,
+    dearest: 0, // the most one run has cost
+    /** Before every rerun. Runs still going count as the dearest one so far, so together they stay under the limit too. */
+    start() {
+      if (this.spent + this.running * this.dearest >= maxCost) throw new LimitReached(`stopped at the $${maxCost} spending limit`);
       if (this.reruns >= maxReruns) throw new LimitReached(`stopped after ${maxReruns} reruns`);
+      this.reruns++;
+      this.running++;
     },
+    /** After every rerun. */
     add(spans) {
+      const before = this.spent;
       for (const s of spans) {
         if (s.kind !== 'llm' || s.replayed || s.overridden) continue;
         if (typeof s.cost === 'number') this.spent += s.cost;
         else if (s.status !== 'error') this.unpriced++;
       }
+      this.running--;
+      this.dearest = Math.max(this.dearest, this.spent - before);
     },
     watch,
     /** What every report ends with. */
@@ -77,8 +86,7 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
   const attempt = async (swap, models = {}) => {
     let id;
     for (let i = 0; i < tries; i++) {
-      meter.check();
-      meter.reruns++;
+      meter.start();
       let ok = false;
       let error = null;
       try {
@@ -110,8 +118,7 @@ export function rerunner(agent, base, { pass, dir, tries, freeze, label, meter }
   attempt.sample = async (times, { swap = {}, models = {}, slim, edit, instruct, fresh = true, untilPass = false, onRun } = {}) => {
     const out = { passed: [], failed: [], applied: 0 };
     for (let i = 0; i < times; i++) {
-      meter.check();
-      meter.reruns++;
+      meter.start();
       let id;
       let ok = false;
       let answer;

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { trace } from './index.js';
 import { blame, flaky, LIMITS, prune } from './blame.js';
@@ -13,7 +14,9 @@ import { compareRates, lastResult, saveResult } from './history.js';
 import { slim } from './slim.js';
 import { facts } from './facts.js';
 import { check, readBaseline, writeBaseline } from './check.js';
-import { init, unfinished } from './init.js';
+import { init, prepare, unfinished } from './init.js';
+import { casesFile, casesFrom, readLog, saveRun, split } from './learn.js';
+import { pairsNeeded, points, prove } from './prove.js';
 import { createServer } from './server.js';
 import { average } from './waste.js';
 import { unwrapped } from './real.js';
@@ -23,6 +26,7 @@ const USAGE = `shorn: local debugger for LLM agent runs
   shorn ui [--dir <path>] [--port <n>] [--open]   start the viewer
   shorn record <check.js> [input...]               run your agent once per input
   shorn init [agent.js]                            write a check file for your agent
+  shorn learn <log.jsonl> <agent.js>               write a check file from saved runs of your agent
   shorn audit <check.js> [options]                 start here: runs flaky, facts and slim, says what to do
       --times <n>       runs per input (default 3)       --run, --max-cost, --json as below
   shorn prune <check.js> [options]                 what can your agent do without?
@@ -33,6 +37,10 @@ const USAGE = `shorn: local debugger for LLM agent runs
   shorn slim <check.js> [options]                  shorten tool results, if it still passes
       --off             also switch off tools it does not need
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
+  shorn slim <check.js> --prove [options]          is it safe to shorten them? needs about 110 questions
+      --limit <n>       how many points the pass rate may drop (default 10)
+      --parallel <n>    runs at the same time (default 4)   --yes             do not ask before spending
+      --off, --max-cost, --json as above
   shorn flaky <check.js> [options]                 how often does it pass, and which step fails?
       --times <n>       runs per input (default 5)       --run, --max-cost, --json as above
   shorn facts <check.js> [options]                 does it use its tools, or answer from memory?
@@ -64,9 +72,11 @@ function parse(argv) {
     else if (a === '--save') flags.save = true;
     else if (a === '--off') flags.off = true;
     else if (a === '--fix') flags.fix = true;
+    else if (a === '--prove') flags.prove = true;
+    else if (a === '--yes') flags.yes = true;
     else if (a === '--no-trim') flags.noTrim = true;
     else if (a === '--run') (flags.runs ??= []).push(argv[++i]);
-    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
+    else if (a === '--dir' || a === '--port' || a === '--step' || a === '--tries' || a === '--times' || a === '--confirm' || a === '--models' || a === '--max-cost' || a === '--limit' || a === '--parallel' || a === '--name' || a === '--monthly' || a === '--budget') flags[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) throw new Error(`unknown flag ${a}`);
     else pos.push(a);
   }
@@ -227,6 +237,11 @@ async function runsFor(dir, check, file, flags) {
   const maxCost = flags['max-cost'] === undefined ? LIMITS.maxCost : money(flags['max-cost'], '--max-cost');
   if (flags.runs) return { runs: flags.runs, maxCost };
   const latest = recordingsOf(dir, check);
+  // The other questions of a learned check file are kept for --prove, where they have to be new.
+  if (check.cases) {
+    const own = new Set(check.inputs.map((i) => JSON.stringify(i ?? null)));
+    for (const key of latest.keys()) if (!own.has(key)) latest.delete(key);
+  }
   if (latest.size) return { runs: [...latest.values()], maxCost };
   if (check.inputs?.length === 0) throw new Error(`inputs is empty in ${file}`);
   // Recording runs every tool for real, so never do that unasked when some of them must not run.
@@ -404,7 +419,97 @@ function printFix({ before, tried, best, reason }) {
     : '\nno instruction helped. A bigger model may, or take the value from the tool in your own code');
 }
 
+/** Lines typed by the user, one for each question. Null when there are no more, as when nobody is there to answer. */
+function typing() {
+  const input = createInterface({ input: process.stdin });
+  const lines = input[Symbol.asyncIterator]();
+  return {
+    async ask(question) {
+      process.stdout.write(question);
+      const { value, done } = await lines.next();
+      if (done) console.log('');
+      return done ? null : value.trim();
+    },
+    close: () => input.close(),
+  };
+}
+
+const ruleText = (rule) => (rule.off ? 'switched off' : `at ${rule.keep} lines`);
+
+async function runProve(dir, file, flags) {
+  const mod = await loadCheck(file);
+  const say = flags.json ? () => {} : console.log;
+  if (flags.json && !flags.yes) throw new Error('--json cannot ask before spending, so it needs --yes');
+  const limit = flags.limit === undefined ? 0.1 : Number(flags.limit) / 100;
+  if (!(limit > 0 && limit < 1)) throw new Error('--limit needs a number of points between 0 and 100');
+  const parallel = flags.parallel === undefined ? 4 : count(flags.parallel, '--parallel');
+  if (!parallel) throw new Error('--parallel needs at least 1');
+  const saved = recordingsOf(dir, mod);
+  const all = mod.cases ?? split([...saved.keys()].map((key) => ({ input: JSON.parse(key) })));
+  // Without values to look for there is nothing to choose with, so every question can help to prove.
+  const cases = all.map((c) => ({ ...c, run: saved.get(JSON.stringify(c.input ?? null)), set: mod.cases ? c.set : 'prove' })).filter((c) => c.run);
+  if (cases.length < all.length) say(`${all.length - cases.length} questions have no saved run in ${dir}, so they are left out. Run shorn learn again to get them back`);
+
+  const row = (what, text) => say(`${what.padEnd(12)}${text}`);
+  let heading = 'free check';
+  const report = await prove(mod.agent, {
+    cases, dir, limit, parallel, off: flags.off, pass: mod.pass, freeze: mod.freeze,
+    ...(flags['max-cost'] !== undefined ? { maxCost: money(flags['max-cost'], '--max-cost') } : {}),
+    onStep: (s) => {
+      if (s.verdict === 'free check') {
+        row(heading, `${clean(s.name)} ${ruleText(s.rule)} loses the answer in ${s.lost} of ${s.runs} runs`);
+        heading = '';
+      } else if (s.verdict === 'eased') {
+        row('WORSE', `cutting less and trying once more, on new questions: ${Object.entries(s.rules.tools).map(([name, rule]) => `${clean(name)} ${ruleText(rule)}`).join(', ')}`);
+      } else if (s.pairs % 20 === 0) row('', `${s.pairs} pairs done`);
+    },
+    confirm: async ({ pairs, maxCost }) => {
+      row('testing', `up to ${pairs} pairs, for at most ${usd(maxCost)}. Models without a known price are not counted`);
+      if (flags.yes) return true;
+      const { ask, close } = typing();
+      const answer = await ask(`${' '.repeat(12)}Continue? [y/n] `);
+      close();
+      return /^y(es)?$/i.test(answer ?? '');
+    },
+  });
+  const last = report.tries.at(-1);
+  const good = report.verdict === 'SAFE' && last.cut.tokens < last.original.tokens;
+  const { path, shown } = beside(file, '.slim.json');
+  if (good) writeFileSync(path, `${JSON.stringify(report.rules, null, 2)}\n`);
+  if (flags.json) return console.log(JSON.stringify({ ...report, ...(good ? { saved: path } : {}) }, null, 2));
+
+  say('');
+  row(report.verdict, report.reason ?? (report.verdict === 'WORSE' ? 'the cut agent gives fewer good answers'
+    : `${Math.round((1 - last.cut.tokens / last.original.tokens) * 100) || 0}% fewer tokens`));
+  if (report.verdict === 'SAFE') row('', `95% sure the pass rate drops by less than ${points(limit)}, on questions like these`);
+  if (last) {
+    row('', `${last.pairs} pairs: original ${last.original.passed} passed, cut ${last.cut.passed} passed`);
+    if (report.example) row('', `see a good answer that got lost:  shorn show ${report.example}`);
+    const gain = last.original.cost - last.cut.cost;
+    row('', `${spentLine(report)}${good && gain > 0 ? `. Saves ${usd(gain * 1000)} per 1,000 runs` : ''}`);
+  } else {
+    const fits = [0.1, 0.15, 0.2, 0.3].find((l) => pairsNeeded(l) <= cases.filter((c) => c.set === 'prove').length);
+    if (pairsNeeded(limit) > cases.filter((c) => c.set === 'prove').length) {
+      row('', `nothing was run. Use a log with more questions${fits && fits > limit ? `, or accept a bigger drop: --limit ${fits * 100}` : ''}`);
+    }
+  }
+  printReal(report);
+  if (good) {
+    printSwitchedOff(report.rules);
+    console.log(`\nsaved to ${shown}. ${howToUse(shown)}`);
+  } else if (report.verdict === 'SAFE') console.log('\nit did not use fewer tokens, so nothing was saved');
+}
+
+// Always said: an answer can pass without a tool that saves or sends something.
+function printSwitchedOff(rules) {
+  const off = Object.entries(rules.tools).filter(([, r]) => r.off).map(([name]) => clean(name));
+  if (off.length) console.log(`\nwith this file these tools no longer run: ${off.join(', ')}\nIf one of them saves, sends or changes anything, list it in freeze and run this again.`);
+}
+
+const howToUse = (shown) => `To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'getshorn'`;
+
 async function runSlim(dir, [file], flags) {
+  if (flags.prove) return runProve(dir, file, flags);
   const mod = await loadCheck(file);
   const times = flags.times === undefined ? 5 : count(flags.times, '--times');
   if (!times) throw new Error('--times needs at least 1');
@@ -431,12 +536,8 @@ async function runSlim(dir, [file], flags) {
   }
   console.log(spentLine(report));
   printReal(report);
-  // Always said: an answer can pass without a tool that saves or sends something.
-  const switchedOff = Object.entries(report.rules.tools).filter(([, r]) => r.off).map(([name]) => clean(name));
-  if (report.ok && switchedOff.length) {
-    console.log(`\nwith this file these tools no longer run: ${switchedOff.join(', ')}\nIf one of them saves, sends or changes anything, list it in freeze and run this again.`);
-  }
-  if (report.ok) console.log(`\nsaved to ${shown}. To use it, add this where your app starts:\n  useSlim('${shown}');   // import { useSlim } from 'getshorn'`);
+  if (report.ok) printSwitchedOff(report.rules);
+  if (report.ok) console.log(`\nit passed a quick test, which is not proof: for that, use  shorn slim ${file} --prove\nsaved to ${shown}. ${howToUse(shown)}`);
   else if (report.reason) console.log(report.reason);
   else if (report.stopped) console.log(`${report.stopped}, nothing saved`);
   else if (after.passed < before.passed) console.log('it passed less often than before, so nothing was saved. If that looks like luck, use a higher --times');
@@ -512,10 +613,8 @@ function printEnough(s) {
   }
 }
 
-function runInit([agentFile]) {
-  const { file, agent, others, unwrapped: notRecorded, aiSdk, commonjs, recorded } = init({ agentFile });
-  console.log(`wrote ${file}${agent ? `, using ${agent === 'default' ? 'the default export' : `${clean(agent)}()`} from ${clean(agentFile)}` : ''}`);
-  if (others?.length) console.log(`  it also exports ${clean(others.join(', '))}: if one of those is your agent, change the first line`);
+/** What to do after a check file was written. First of all, the agent's calls have to be seen. */
+function printNext(agentFile, { agent, unwrapped: notRecorded, aiSdk, commonjs, recorded }, rest) {
   const steps = [];
   if (notRecorded?.length || (agent && !recorded)) {
     const where = notRecorded.map(({ line, code }) => `\n       ${clean(agentFile)}:${line}  ${clean(code).slice(0, 100)}`).join('');
@@ -528,10 +627,89 @@ ${aiSdk ? `       ${load('recordFetch, tool as record')}
        const client = wrap(...);                         // put your client inside
        const search = tool('search', async (query) => ...);   // and each tool`}`);
   }
-  steps.push(`fill in the TODOs in ${file}, and list tools that send or save something in freeze`);
-  steps.push(`shorn record ${file}\n       runs your agent for real, once per question`);
-  steps.push(`shorn audit ${file}`);
+  steps.push(...rest);
   console.log(`\nnext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`);
+}
+
+/** Asks about ten examples, and returns the cases that are left. */
+async function confirmCases(cases) {
+  const usable = cases.filter((c) => c.must.length);
+  // Spread over all of them, and filled up with questions where no value was found.
+  const some = usable.length > 10 ? Array.from({ length: 10 }, (_, i) => usable[Math.floor((i * usable.length) / 10)])
+    : [...usable, ...cases.filter((c) => !c.must.length)].slice(0, 10);
+  const { ask, close } = typing();
+  const next = async (question) => {
+    const answer = await ask(question);
+    if (answer === null) throw new Error('no answer, so nothing was written');
+    return answer;
+  };
+  const short = (v) => clean(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 300);
+  const out = new Set();
+  const typed = new Map();
+  try {
+    for (const [i, c] of some.entries()) {
+      console.log(`\nIs this answer right?  (${i + 1} of ${some.length})\n  Q: ${short(c.input)}\n  A: ${short(c.answer)}\n  must contain: ${clean(c.must.join(' | ')) || 'nothing found, so it is left out unless you edit it'}`);
+      let reply = '';
+      while (!/^[ynes]$/i.test(reply)) reply = await next('  [y] yes   [n] wrong answer   [e] edit   [s] skip  ');
+      if (/n/i.test(reply)) out.add(c);
+      if (/e/i.test(reply)) {
+        const values = (await next('  must contain, with | between values: ')).split('|').map((v) => v.trim()).filter(Boolean);
+        if (values.length) typed.set(c, values);
+      }
+    }
+  } finally {
+    close();
+  }
+  if (out.size) console.log(`\n${out.size} of these ${some.length} answers were wrong, so expect some among the others too. Mark those with "ok": false in the log`);
+  return cases.filter((c) => !out.has(c)).map((c) => ({ ...c, must: typed.get(c) ?? c.must })).filter((c) => c.must.length);
+}
+
+async function runLearn(dir, [logFile, agentFile]) {
+  if (!logFile || !agentFile) throw new Error('learn <log.jsonl> <agent.js>');
+  const { runs, broken, unanswered, wrong } = readLog(readFileSync(logFile, 'utf8'));
+  const left = [[broken, 'not a run'], [unanswered, 'no answer'], [wrong, 'marked as wrong']].filter(([n]) => n);
+  console.log(`${runs.length + broken + unanswered + wrong} runs read${left.length ? `, ${broken + unanswered + wrong} skipped (${left.map(([n, why]) => `${n} ${why}`).join(', ')})` : ''}`);
+  if (!runs.length) throw new Error(`no runs to learn from in ${logFile}. Each line must look like {"input": "...", "answer": "...", "tools": [{"name": "...", "input": [...], "output": "..."}]}`);
+
+  const casesName = 'check.cases.json';
+  if (existsSync(casesName)) throw new Error(`${casesName} already exists, so nothing was written`);
+  const tools = [...new Set(runs.flatMap((r) => r.tools ?? []).map((t) => clean(t.name).replace(/[\u2028\u2029]/g, ' ')))]; // these also end a line of JavaScript
+  const made = prepare({ agentFile, cases: casesName, tools });
+  const found = casesFrom(runs);
+  const empty = found.filter((c) => !c.must.length).length;
+  console.log(`${found.length} different questions${empty ? `, ${empty} with no number, name or date from a tool in the answer` : ''}`);
+
+  const cases = split(await confirmCases(found));
+  if (!cases.length) throw new Error('no questions left, so nothing was written');
+  for (const c of cases) await saveRun(dir, basename(made.file).replace(/\.[^.]+$/, ''), c);
+  writeFileSync(casesName, casesFile(cases), { flag: 'wx' });
+  made.write();
+  const proving = cases.filter((c) => c.set === 'prove').length;
+  console.log(`\nwrote ${made.file} and ${casesName}: ${cases.length - proving} questions to choose cuts, ${proving} to prove them`);
+  const needed = pairsNeeded(0.1);
+  if (proving < needed) console.log(`that is too few to prove a cut with the usual limit of 10 points, which takes ${needed}`);
+  if (existsSync('.git') || existsSync('.gitignore')) {
+    const old = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
+    const add = ['.shorn/', casesName].filter((line) => !old.split(/\r?\n/).includes(line));
+    if (add.length) appendFileSync('.gitignore', `${old && !old.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
+    if (add.length) console.log(`added ${add.join(' and ')} to .gitignore: they hold what your users asked`);
+  } else console.log(`${casesName} and .shorn/ hold what your users asked: keep them out of git`);
+  printNext(agentFile, made, [
+    `in ${made.file}, list tools that send, pay, save or delete something in freeze. Your log has: ${tools.join(', ') || 'no tools'}`,
+    `shorn slim ${made.file} --prove`,
+  ]);
+}
+
+function runInit([agentFile]) {
+  const made = init({ agentFile });
+  const { file, agent, others } = made;
+  console.log(`wrote ${file}${agent ? `, using ${agent === 'default' ? 'the default export' : `${clean(agent)}()`} from ${clean(agentFile)}` : ''}`);
+  if (others?.length) console.log(`  it also exports ${clean(others.join(', '))}: if one of those is your agent, change the first line`);
+  printNext(agentFile, made, [
+    `fill in the TODOs in ${file}, and list tools that send or save something in freeze`,
+    `shorn record ${file}\n       runs your agent for real, once per question`,
+    `shorn audit ${file}`,
+  ]);
   console.log('\nRuns are saved in .shorn/ with your prompts in them: add it to .gitignore.');
 }
 
@@ -730,6 +908,7 @@ async function main() {
 
   if (cmd === 'record') return record(dir, pos);
   if (cmd === 'init') return runInit(pos);
+  if (cmd === 'learn') return runLearn(dir, pos);
   if (cmd === 'audit') return runAudit(dir, pos, flags);
   if (cmd === 'prune') return runPrune(dir, pos, flags);
   if (cmd === 'slim') return runSlim(dir, pos, flags);

@@ -13,6 +13,8 @@ export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
 export { slim } from './slim.js';
 export { facts } from './facts.js';
+export { prove } from './prove.js';
+export { learned } from './learn.js';
 
 const als = new AsyncLocalStorage();
 
@@ -328,7 +330,7 @@ const NOOP_HANDLE = { set() {}, usage() {}, model() {} };
  */
 export async function trace(name, fn, opts = {}) {
   const dir = opts.dir || config.dir || defaultDir();
-  const id = opts.id || `r-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
+  const id = opts.id || `r-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
   let replay = null;
   let prev = null;
   if (opts.replay) {

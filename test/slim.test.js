@@ -13,7 +13,7 @@ const page = [...filler(20), 'The Pro plan is $20.\n', ...filler(20)].join('');
 
 test('shorten keeps the lines that match, in order, and at most as many as asked', () => {
   const out = shorten(page, ['pro plans'], 3);
-  assert.equal(out, 'Line 19 is about something else.\nThe Pro plan is $20.\nLine 0 is about something else.\n');
+  assert.equal(out, 'Line 19 is about something else.\nThe Pro plan is $20.\nLine 0 is about something else.\n[38 of 41 lines were left out. Other search words may find them.]');
 });
 
 test('shorten cuts nothing when nothing matches, or the result is small', () => {
@@ -39,10 +39,10 @@ test('useSlim shortens tool results outside traces, and the trace keeps the full
   const other = tool('other', () => page);
   try {
     useSlim({ tools: { search: { keep: 3 } } });
-    assert.ok((await search('pro')).length < 120);
+    assert.ok((await search('pro')).length < 180);
     assert.equal(await other('pro'), page);
     let id;
-    assert.ok((await trace('a', (h) => ((id = h.id), search('pro')), { dir })).length < 120);
+    assert.ok((await trace('a', (h) => ((id = h.id), search('pro')), { dir })).length < 180);
     assert.equal(loadRun(dir, id).spans[0].output, page);
     assert.throws(() => useSlim({ tools: { search: { keep: 0 } } }), /slim rules/);
     assert.throws(() => useSlim({ tools: { search: { off: true } } }), /slim rules/, 'must say what to return');

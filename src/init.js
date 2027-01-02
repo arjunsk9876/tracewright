@@ -119,24 +119,39 @@ function unwrapped(source, aiSdk) {
   return [...clients, ...(made.length ? made : at((code) => /['"]@ai-sdk\/[\w-]+['"]/.test(code)))];
 }
 
+/** What a check file exports when its questions come from a log. */
+const LEARNED = (cases, tools) => `// The questions from your log, and what each answer must contain: read and change them in ${cases}.
+// To judge answers in another way, export your own pass(answer, question).
+export const { cases, inputs, pass } = learned(new URL('./${cases}', import.meta.url));
+${FREEZE.replace('during tests.', `during tests.\n// Your log has: ${tools.join(', ') || 'no tools'}`)}`;
+
 /**
  * Writes a check file in `cwd`, for the agent in `agentFile` or with a small agent to fill in. Never overwrites.
  * Returns { file, agent?, others?, unwrapped?, commonjs?, aiSdk?, recorded? }. `aiSdk` means the file uses the Vercel AI SDK.
  */
-export function init({ cwd = process.cwd(), agentFile } = {}) {
+export function init(options) {
+  const { write, ...made } = prepare(options);
+  write();
+  return made;
+}
+
+/**
+ * The same without writing it yet: call write() for that. With `cases`, the name of a cases file, the questions come
+ * from there, and `tools` are the names of the tools in the log.
+ */
+export function prepare({ cwd = process.cwd(), agentFile, cases, tools } = {}) {
   const pkg = readPackage(cwd);
   const file = pkg.type === 'module' ? 'check.js' : 'check.mjs';
   for (const name of ['check.js', 'check.mjs']) {
     if (existsSync(join(cwd, name))) throw new Error(`${name} already exists, so nothing was written`);
   }
-  const write = (text) => writeFileSync(join(cwd, file), text, { flag: 'wx' });
+  const write = (text) => () => writeFileSync(join(cwd, file), text, { flag: 'wx' });
 
   if (!agentFile) {
     const installed = { ...pkg.dependencies, ...pkg.devDependencies };
     const sdk = Object.keys(OWN).find((name) => installed[name]);
     if (!sdk) throw new Error('which file has your agent?  shorn init <agent.js>\n(with @anthropic-ai/sdk, openai, @ai-sdk/openai or @ai-sdk/anthropic in package.json, plain "init" writes a small agent to start from)');
-    write(`${OWN[sdk]}\n${EXPECTED}${FREEZE}`);
-    return { file };
+    return { file, write: write(`${OWN[sdk]}\n${EXPECTED}${FREEZE}`) };
   }
 
   const path = resolve(cwd, agentFile);
@@ -148,12 +163,12 @@ export function init({ cwd = process.cwd(), agentFile } = {}) {
   const near = relative(cwd, path).replaceAll('\\', '/');
   const from = JSON.stringify(near.startsWith('.') ? near : `./${near}`);
   const what = agent === 'default' ? 'run' : agent === 'agent' ? '{ agent as run }' : agent === 'run' ? '{ run }' : `{ ${agent} as run }`;
-  write(`import ${what} from ${from};
+  const code = `import ${what} from ${from};${cases ? "\nimport { learned } from 'getshorn';" : ''}
 
 // Takes one question, returns the answer as text. Change this if yours is called differently.
 export const agent = (question) => run(question);
 
-${EXPECTED}${FREEZE}`);
+${cases ? LEARNED(cases, tools) : `${EXPECTED}${FREEZE}`}`;
   const aiSdk = AI_SDK.test(withoutComments(source));
-  return { file, agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source, aiSdk), aiSdk, commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]getshorn['"]/.test(withoutComments(source)) };
+  return { file, write: write(code), agent, others: names.filter((n) => n !== agent), unwrapped: unwrapped(source, aiSdk), aiSdk, commonjs: !/^\s*(?:import|export)\b/m.test(source), recorded: /['"]getshorn['"]/.test(withoutComments(source)) };
 }
