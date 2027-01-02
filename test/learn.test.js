@@ -71,8 +71,50 @@ test('a chat that could give a wrong test is left out', () => {
   assert.equal(read(chat('hat?', [{ type: 'text', text: 'Looking.' }, use('1', 'hat')])), 'unanswered');
   assert.equal(read([{ role: 'user', content: 'a' }, { role: 'assistant', content: 'Looking.', tool_calls: [{ id: 'a', function: { name: 'x' } }] }]), 'unanswered');
   assert.equal(read([{ role: 'user', content: 'a' }, { role: 'assistant', content: null, function_call: { name: 'x', arguments: '{}' } }, { role: 'function', name: 'x', content: '5' }, { role: 'assistant', content: '5' }]), 'broken');
+  assert.equal(read(chat('hat?', [use('1', 'hat')], [result('1', '$20'), result('2', '$35')], '$20')), 'broken', 'a result without its call');
+  assert.equal(read({ messages: chat('hat?', 'Blue.'), conversation: 'c1', status: 'resolved' }).answer, 'Blue.', 'a name someone gave their own chat');
   // Lines in our own format stay as they were, whatever else they hold.
   assert.equal(read({ input: 'q', answer: 'It is 5.', longer: true, messages: [] }).input, 'q');
+});
+
+test('OpenAI Responses logs are read as runs', () => {
+  const read = (line) => {
+    const { runs, ...left } = readLog(JSON.stringify(line));
+    return runs[0] ?? Object.keys(left).find((why) => left[why]);
+  };
+  const call = (id, q) => ({ type: 'function_call', call_id: id, name: 'search', arguments: JSON.stringify({ q }) });
+  const result = (id, output) => ({ type: 'function_call_output', call_id: id, output });
+  const said = (text, type = 'output_text') => ({ type: 'message', role: 'assistant', content: [{ type, text, annotations: [] }] });
+  const asked = { role: 'user', content: [{ type: 'input_text', text: 'hat?' }] };
+  const rounds = [{ type: 'reasoning', summary: [] }, said('Looking.'), call('a', 'hat'), call('b', 'cap'), result('b', '$35'), result('a', [{ type: 'input_text', text: '$20' }]), ...['web_search', 'file_search', 'code_interpreter', 'image_generation', 'mcp'].map((t) => ({ type: `${t}_call`, id: t })), { type: 'mcp_list_tools' }];
+  const run = { input: 'hat?', answer: 'It is $20.', tools: [{ name: 'search', input: [{ q: 'hat' }], output: '$20' }, { name: 'search', input: [{ q: 'cap' }], output: '$35' }] };
+  for (const line of [
+    [{ role: 'developer', content: 'You are a shop.' }, asked, ...rounds, said('It is $20.')],
+    { messages: [asked, ...rounds, said('It is $20.')] },
+    // The last call as it was sent and returned.
+    { input: [asked, ...rounds], output: [{ type: 'reasoning', summary: [] }, said('It is $20.')] },
+  ]) assert.deepEqual(read(line), run);
+  assert.deepEqual(read({ input: 'hat?', output: [said('A hat.')] }), { input: 'hat?', answer: 'A hat.', tools: [] });
+
+  assert.equal(read({ input: 'hat?', output: [call('a', 'hat')] }), 'unanswered');
+  assert.equal(read({ input: [asked, ...rounds], output: [said('No', 'refusal')] }), 'unanswered');
+  assert.equal(read({ input: [asked, said('$20'), { role: 'user', content: 'cap?' }], output: [said('$35')] }), 'longer');
+  assert.equal(read({ input: [asked, call('a', 'hat')], output: [said('It is $20.')] }), 'broken', 'a call without a result');
+  assert.equal(read({ input: [result('a', '$20')], output: [said('It is $20.')] }), 'broken', 'the question is in an earlier response');
+  assert.equal(read({ input: 'And the cap?', previous_response_id: 'r', output: [said('$35')] }), 'broken');
+  assert.equal(read({ input: 'And the cap?', conversation: { id: 'c' }, output: [said('$35')] }), 'broken');
+  assert.equal(read([asked, result('gone', '$20'), said('It is $20.')]), 'broken', 'a result without its call');
+  assert.equal(read([asked, { ...said('It is'), status: 'incomplete' }]), 'unanswered');
+  // What it said on the way is not the answer.
+  const looked = [asked, call('a', 'hat'), result('a', '$20')];
+  const search = { type: 'web_search_call', id: 'w' };
+  assert.equal(read([...looked, said('Let me search.'), search]), 'unanswered');
+  assert.equal(read({ input: looked, output: [said('Let me search.'), search, { type: 'reasoning' }] }), 'unanswered');
+  assert.equal(read({ input: [...looked, said('Let me think.')], output: [{ type: 'reasoning' }] }), 'unanswered');
+  assert.equal(read({ input: looked, output: [said('It is')], status: 'incomplete' }), 'unanswered');
+  assert.equal(read({ input: looked, output: [said('It is $20.')], status: 'completed' }).answer, 'It is $20.');
+  assert.equal(read([asked, { type: 'computer_call', call_id: 'c' }, said('It is $20.')]), 'broken');
+  assert.equal(read({ input: 'q', output: [said('no')], answer: 'yes' }).answer, 'yes', 'our own format comes first');
 });
 
 test('a chat log is enough to prove a cut, and no tool runs for real', async () => {

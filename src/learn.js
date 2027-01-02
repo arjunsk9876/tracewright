@@ -12,10 +12,12 @@ const hash = (text) => createHash('sha256').update(text).digest('hex');
 const isRun = (r) => r !== null && typeof r === 'object' && r.input !== undefined
   && (r.tools === undefined || (Array.isArray(r.tools) && r.tools.every((t) => typeof t?.name === 'string' && t.output !== undefined)));
 
+const isText = (b) => ['text', 'input_text', 'output_text'].includes(b?.type);
+
 /** The text of a message or tool result, or undefined if it holds something else too, such as an image. */
 function plain(content) {
   if (typeof content === 'string') return content;
-  if (Array.isArray(content) && content.every((b) => b?.type === 'text' && typeof b.text === 'string')) return content.map((b) => b.text).join('');
+  if (Array.isArray(content) && content.every((b) => isText(b) && typeof b.text === 'string')) return content.map((b) => b.text).join('');
 }
 
 const argsOf = (text) => {
@@ -26,25 +28,37 @@ const argsOf = (text) => {
   }
 };
 
+// What OpenAI runs itself, and thoughts: your code never sees a call or gives a result.
+const NOT_OURS = /^(reasoning|(web_search|file_search|code_interpreter|image_generation|mcp)_call|mcp_list_tools)$/;
+
+/** Items of OpenAI's Responses API as chat messages. Other messages stay as they are. */
+const asMessages = (items) => items.filter((m) => !NOT_OURS.test(m?.type)).map((m) => {
+  if (m?.type === 'function_call') return { role: 'assistant', tool_calls: [{ id: m.call_id, function: m }] };
+  if (m?.type === 'function_call_output') return { role: 'tool', tool_call_id: m.call_id, content: m.output };
+  return m;
+});
+
 /**
  * Turns the chat messages of Claude or OpenAI into { input, answer, tools }. Or returns why it
  * cannot be used, as a name that readLog counts, because a test made from it could be wrong.
  */
-function fromMessages(messages) {
+function fromMessages(items) {
+  const messages = asMessages(items);
   const asked = [];
   const calls = [];
   const returned = (id, content) => {
     const call = calls.find((c) => c.id === id && !c.done); // ids can come back in a later round
     if (call) Object.assign(call, { done: true, output: plain(content) });
+    return Boolean(call);
   };
   for (const m of messages) {
     if (typeof m?.role !== 'string' || m.role === 'function' || m.function_call) return 'broken';
     const blocks = Array.isArray(m.content) ? m.content : [];
-    if (m.role === 'tool') returned(m.tool_call_id, m.content);
+    if (m.role === 'tool' && !returned(m.tool_call_id, m.content)) return 'broken'; // the start is missing
     if (m.role === 'user') {
       const results = blocks.filter((b) => b?.type === 'tool_result');
       if (results.some((b) => b.is_error)) return 'failed';
-      for (const b of results) returned(b.tool_use_id, b.content ?? '');
+      if (!results.every((b) => returned(b.tool_use_id, b.content ?? ''))) return 'broken';
       if (!results.length) asked.push(plain(m.content));
       else if (results.length < blocks.length) asked.push(plain(blocks.filter((b) => !results.includes(b))));
     }
@@ -59,15 +73,24 @@ function fromMessages(messages) {
   }
   if (!asked.length || asked.includes(undefined)) return 'broken';
   if (asked.length > 1) return 'longer';
+  // Words before a search that OpenAI runs are not the answer.
+  if (/_call$/.test(items.findLast((m) => m?.type !== 'reasoning')?.type)) return 'unanswered';
   const last = messages.at(-1);
   const blocks = Array.isArray(last.content) ? last.content : [{ type: 'text', text: last.content ?? '' }];
-  if (last.role !== 'assistant' || last.tool_calls?.length || blocks.some((b) => b?.type === 'tool_use')) return 'unanswered';
-  return { input: asked[0], answer: plain(blocks.filter((b) => b?.type === 'text')), tools: calls.map(({ name, input, output }) => ({ name, input, output })) };
+  if (last.role !== 'assistant' || last.status === 'incomplete' || last.tool_calls?.length || blocks.some((b) => b?.type === 'tool_use')) return 'unanswered';
+  return { input: asked[0], answer: plain(blocks.filter(isText)), tools: calls.map(({ name, input, output }) => ({ name, input, output })) };
+}
+
+/** The same, for the last call of a run as it was sent to OpenAI's Responses API and returned. */
+function fromResponse({ input, output, status, previous_response_id, conversation }) {
+  if (previous_response_id || conversation) return 'broken'; // the rest is at OpenAI, so what was asked is not clear
+  if ((status && status !== 'completed') || !output.some((m) => m?.type === 'message')) return 'unanswered';
+  return fromMessages([...(Array.isArray(input) ? input : [{ role: 'user', content: input }]), ...output]);
 }
 
 /**
  * Reads a log with one run per line: { input, answer, tools?: [{ name, input, output }], ok? }, or the chat messages of
- * one run, as [...] or { messages: [...], ok? }.
+ * one run, as [...], { messages: [...], ok? } or { input, output: [...], ok? }, which is how OpenAI's Responses API has them.
  * Returns { runs, broken, unanswered, wrong, longer, failed }: the runs that can be used, and how many lines were left out for each reason.
  */
 export function readLog(text) {
@@ -79,8 +102,9 @@ export function readLog(text) {
     try {
       run = JSON.parse(line);
       const messages = Array.isArray(run) ? run : run?.input === undefined && run?.messages;
-      if (Array.isArray(messages)) {
-        const made = run.ok === false ? 'wrong' : fromMessages(messages);
+      const response = run?.input !== undefined && run.answer === undefined && Array.isArray(run.output);
+      if (Array.isArray(messages) || response) {
+        const made = run.ok === false ? 'wrong' : response ? fromResponse(run) : fromMessages(messages);
         if (typeof made === 'string') why = made;
         else run = made;
       }
