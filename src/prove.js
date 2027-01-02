@@ -5,6 +5,7 @@
 import { createMeter, LIMITS, LimitReached, rerunner, spend } from './blame.js';
 import { defaultDir, loadRun } from './store.js';
 import { priceList } from './index.js';
+import { wrapped } from './real.js';
 import { changes, ease, loses, optionsFor, toolsBySize } from './slim.js';
 
 /** The score a claim needs before it counts as disproved. Two tries at 1 in 40 each keep a wrong SAFE under 1 in 20. */
@@ -62,6 +63,7 @@ async function* inOrder(tasks, parallel) {
       const result = task();
       result.catch(() => {}); // it is reported when its turn comes
       running.push(result);
+      if (task === tasks[0]) await Promise.allSettled(running); // it shows what a run costs, before more are started
       if (running.length >= parallel) yield await running.shift();
     }
     while (running.length) yield await running.shift();
@@ -69,6 +71,10 @@ async function* inOrder(tasks, parallel) {
     await Promise.allSettled(running); // what is still going also costs money, so it has to be counted
   }
 }
+
+/** Did a frozen tool get something that is not in the saved run? It gave its saved result all the same. */
+const askedNew = (spans, base, freeze) => spans.some((s) => s.kind === 'tool' && freeze.includes(s.name)
+  && !base.spans.some((x) => x.name === s.name && x.inputHash === s.inputHash));
 
 /** Without a model: for each tool the cuts that keep every value the answers need, the biggest first. */
 function freeCheck(cases, { off, freeze, onStep }) {
@@ -91,7 +97,8 @@ function freeCheck(cases, { off, freeze, onStep }) {
  *
  * `cases` is [{ run, set, must? }]. Those with set 'choose' pick the cuts, without a model. Those with 'prove' are used
  * once each, in this order, so it should be random. `must` lists the values an answer needs.
- * `confirm({ pairs, maxCost })` is asked before the first model call; return false to stop there.
+ * `confirm({ pairs, maxCost, live })` is asked before the first model call; return false to stop there. `live` names the tools
+ * that run for real when they are called with something that is not in the saved run.
  *
  * Returns { verdict, rules, limit, tries, reason?, example? } with verdict 'SAFE', 'WORSE' or 'NOT PROVEN'. Each try has
  * { verdict, rules, pairs, original, cut }; those two are { passed, tokens, cost }: passes, and average use per run.
@@ -113,6 +120,10 @@ export async function prove(agent, {
   let meter = createMeter({ maxCost: 0, maxReruns: 0 });
   const report = (verdict, extra) => ({ verdict, limit, rules: { tools: {} }, tries, ...meter.totals(), ...extra });
 
+  // Saved runs from a log cannot show that a tool is not wrapped, and then it would run for real every time.
+  const open = freeze.filter((name) => !wrapped.has(name));
+  if (open.length) throw new Error(`${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} in freeze, but not wrapped with tool(), so nothing was run. Is the name right?`);
+
   const needed = pairsNeeded(limit);
   if (questions.length < needed) {
     return report('NOT PROVEN', { reason: `a limit of ${points(limit)} needs ${needed} questions to prove a cut with, and there are ${questions.length}` });
@@ -128,7 +139,8 @@ export async function prove(agent, {
   const known = questions.map((c) => spend(c.base.spans, prices).cost).filter(Boolean);
   const estimate = known.length ? (known.reduce((a, b) => a + b, 0) / known.length) * 2 * allowed * 1.1 : undefined;
   const most = maxCost ?? estimate ?? LIMITS.maxCost;
-  if (confirm && !(await confirm({ pairs: allowed, maxCost: most }))) return report('NOT PROVEN', { reason: 'nothing was run' });
+  const live = toolsBySize(loaded.flatMap((c) => c.base.spans)).filter((name) => !freeze.includes(name));
+  if (confirm && !(await confirm({ pairs: allowed, maxCost: most, live }))) return report('NOT PROVEN', { reason: 'nothing was run' });
   meter = createMeter({ maxCost: most, maxReruns: Infinity });
 
   let used = 0; // questions that are not new any more
@@ -138,15 +150,13 @@ export async function prove(agent, {
     tries.push(now);
     const run = (c, slim) => async () => {
       const { passed, failed } = await rerunner(agent, c.base, { pass, dir, tries: 1, freeze, label: 'slim', meter }).sample(1, { slim });
-      return { ok: passed.length > 0, id: passed[0] ?? failed[0] };
+      return { ok: passed.length > 0, id: passed[0] ?? failed[0], base: c.base };
     };
-    const count = (sum, { ok, id }) => {
-      const { spans } = loadRun(dir, id);
+    const count = (sum, { ok, id }, spans) => {
       const { tokens, cost } = spend(spans, prices);
       sum.passed += ok;
       sum.tokens += tokens;
       sum.cost += cost;
-      return spans;
     };
     /** Why there is no point in going on, if there is none. */
     const hopeless = () => {
@@ -167,8 +177,13 @@ export async function prove(agent, {
           original = result;
           continue;
         }
-        count(now.original, original);
-        const spans = count(now.cut, result);
+        const [before, spans] = [original, result].map(({ id }) => loadRun(dir, id).spans);
+        // If only one of them asked a frozen tool for something else, its answer rests on a result it would not get.
+        const [strayed, cutStrayed] = [before, spans].map((x) => askedNew(x, result.base, freeze));
+        if (strayed && !cutStrayed) original.ok = false;
+        if (cutStrayed && !strayed) result.ok = false;
+        count(now.original, original, before);
+        count(now.cut, result, spans);
         for (const [name, rule] of Object.entries(tools)) if (changes(spans, name, rule)) changed.add(name);
         now.pairs++;
         if (original.ok && !result.ok) now.example ??= result.id;
@@ -181,12 +196,16 @@ export async function prove(agent, {
       if (!(err instanceof LimitReached)) throw err;
       now.reason = err.message;
     }
-    used = Math.min(allowed, first + now.pairs + Math.ceil(parallel / 2));
+    used = first + now.pairs; // results of later ones that had started were never looked at
     for (const sum of [now.original, now.cut]) for (const key of ['tokens', 'cost']) sum[key] /= now.pairs || 1;
     // Failing just as often is no proof that an agent still works.
     if (now.verdict === 'SAFE' && now.original.passed < now.pairs / 2) {
       now.verdict = 'NOT PROVEN';
       now.reason = `the original agent passed only ${now.original.passed} of ${now.pairs} questions, too few to compare with`;
+    }
+    if (now.verdict === 'SAFE' && !changed.size) {
+      now.verdict = 'NOT PROVEN';
+      now.reason = 'the cut agent never got a shorter result, so nothing was tested';
     }
     if (now.verdict === 'NOT PROVEN') now.reason ??= `${now.pairs} pairs were not enough to tell`;
     // A cut that never happened is not part of what was proven.

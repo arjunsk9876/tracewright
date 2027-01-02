@@ -121,7 +121,7 @@ function unwrapped(source, aiSdk) {
 
 /** What a check file exports when its questions come from a log. */
 const LEARNED = (cases, tools) => `// The questions from your log, and what each answer must contain: read and change them in ${cases}.
-// To judge answers in another way, export your own pass(answer, question).
+// To judge answers in another way, take pass out of the next line and export your own pass(answer, question).
 export const { cases, inputs, pass } = learned(new URL('./${cases}', import.meta.url));
 ${FREEZE.replace('during tests.', `during tests.\n// Your log has: ${tools.join(', ') || 'no tools'}`)}`;
 

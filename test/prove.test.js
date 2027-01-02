@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configure, prove, tool, wrap } from '../src/index.js';
-import { judge, pairsNeeded } from '../src/prove.js';
+import { configure, tool, wrap } from '../src/index.js';
+import { judge, pairsNeeded, prove } from '../src/prove.js';
 import { saveRun } from '../src/learn.js';
 
 /** How often a cut is called SAFE and WORSE, when the two agents really pass this often. */
@@ -80,18 +80,13 @@ test('prove says SAFE with the evidence, and no tool runs for real', () => provi
   assert.equal(ran.most, 4, 'four runs at a time');
 }));
 
-test('a cut that is WORSE is eased once, and tested on questions that were not used yet', async () => {
-  const asked = [];
-  const report = await proving({
-    questions: 200,
-    reply: (text, q) => (asked.push(q), lines(text) < 50 ? 'wrong' : 'right'),
-  });
-  assert.deepEqual([report.verdict, report.rules], ['SAFE', { tools: { search: { keep: 100 } } }]);
-  assert.deepEqual(report.tries.map((t) => t.verdict), ['WORSE', 'SAFE']);
-  assert.ok(report.tries[0].pairs < 20, 'a bad cut is found early');
-  const times = new Map();
-  for (const q of asked) times.set(q, (times.get(q) ?? 0) + 1);
-  assert.ok([...times.values()].every((n) => n <= 2), 'every question is used in one pair only');
+test('a cut that is WORSE is eased once, and tested on new questions, however many run at once', async () => {
+  for (const parallel of [1, 4, 8]) {
+    // Just enough questions for a second try: runs that were started too many must not use them up.
+    const report = await proving({ questions: 93, parallel, reply: (text) => (lines(text) < 50 ? 'wrong' : 'right') });
+    assert.deepEqual([report.verdict, report.rules], ['SAFE', { tools: { search: { keep: 100 } } }]);
+    assert.deepEqual(report.tries.map((t) => [t.verdict, t.pairs]), [['WORSE', 9], ['SAFE', 83]]);
+  }
 });
 
 test('the verdict is the same however many run at once', async () => {
@@ -116,7 +111,7 @@ test('with too few questions, or a no, no model is asked', async () => {
   let asked;
   await proving({ reply: () => 'right', questions: 90, maxCost: 3, confirm: (about) => ((asked = about), false) }, ({ report, ran }) => {
     assert.deepEqual([report.verdict, report.reason, ran.model], ['NOT PROVEN', 'nothing was run', 0]);
-    assert.deepEqual(asked, { pairs: 90, maxCost: 3 });
+    assert.deepEqual(asked, { pairs: 90, maxCost: 3, live: ['search'] });
   });
 });
 
@@ -149,6 +144,48 @@ test('a frozen tool never runs, also not in parallel or when called with somethi
   });
 });
 
+test('a frozen tool that is not wrapped stops everything before the first run', async () => {
+  let ran = 0;
+  await assert.rejects(proving({ freeze: ['send_it'], reply: () => (ran++, 'right') }), /send_it is in freeze, but not wrapped/);
+  assert.equal(ran, 0);
+});
+
+test('a frozen tool that is called with something else after the cut does not hide that', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
+  const find = tool('find', () => assert.fail('ran for real'));
+  const priceOf = tool('price_of', () => assert.fail('ran for real'));
+  // The id is on a line that the cut loses. The saved price would come back whatever the id is.
+  const agent = async (q) => `It costs ${await priceOf((await find(q)).match(/id (\w+)/)?.[1] ?? 'unknown')}`;
+  try {
+    const cases = [];
+    for (let i = 0; i < 95; i++) {
+      const text = `${'This is about red shoes.\n'.repeat(60)}See id x${i}.\n${'This is about red shoes.\n'.repeat(20)}`;
+      const tools = [{ name: 'find', input: [`red shoes ${i}`], output: text }, { name: 'price_of', input: [`x${i}`], output: '$20' }];
+      cases.push({ run: await saveRun(dir, 'a', { input: `red shoes ${i}`, tools }), set: 'prove' });
+    }
+    const report = await prove(agent, { cases, dir, freeze: ['price_of'], pass: (a) => a.includes('$20') });
+    assert.equal(report.verdict, 'WORSE');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a cut that never happened is not proven', async () => {
+  // This agent remembers its answers, so the cut one never searches.
+  const memory = new Map();
+  const dir = mkdtempSync(join(tmpdir(), 'shorn-'));
+  const search = tool('remembered', () => assert.fail('ran for real'));
+  const agent = async (q) => memory.get(q) ?? (memory.set(q, await search(q)), 'right');
+  try {
+    const cases = [];
+    for (let i = 0; i < 90; i++) cases.push({ run: await saveRun(dir, 'a', { input: `p${i}`, tools: [{ name: 'remembered', input: [`p${i}`], output: page(`p${i}`) }] }), set: 'prove' });
+    const report = await prove(agent, { cases, dir, parallel: 1, pass: () => true });
+    assert.deepEqual([report.verdict, report.reason], ['NOT PROVEN', 'the cut agent never got a shorter result, so nothing was tested']);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test('the spending limit holds with runs at the same time', async () => {
   // About 5,500 characters at $10 per million: 5 cents for an original run.
   const cost = 10;
@@ -159,6 +196,9 @@ test('the spending limit holds with runs at the same time', async () => {
   });
   await proving({ reply: (text, q) => (Number(q.slice(1)) % 3 ? 'right' : 'wrong'), cost, maxCost: 5.3, parallel: 8 }, ({ report }) => {
     assert.ok(report.spent <= 5.3, `${report.spent}`);
+  });
+  await proving({ reply: () => 'right', cost, maxCost: 0.01, parallel: 8 }, ({ ran }) => {
+    assert.equal(ran.model, 1, 'nobody knows the price before the first run, so only one goes');
   });
 });
 

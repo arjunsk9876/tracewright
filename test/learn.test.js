@@ -72,7 +72,7 @@ test('from a log to a verdict, with no tool running for real', () => project(asy
   assert.match(made.stdout, /1 of these 10 answers were wrong/);
   assert.match(made.stdout, /30 questions to choose cuts, 89 to prove them/);
   assert.match(made.stdout, /Your log has: search_products/);
-  assert.equal(read('.gitignore'), 'node_modules/\n.shorn/\ncheck.cases.json\n');
+  assert.equal(read('.gitignore'), 'node_modules/\n.shorn/\ncheck.cases.json\nlogs.jsonl\n');
   const cases = JSON.parse(read('check.cases.json'));
   const first = made.stdout.match(/\(1 of 10\)\n  Q: (.*)/)[1];
   const third = made.stdout.match(/\(3 of 10\)\n  Q: (.*)/)[1];
@@ -81,7 +81,8 @@ test('from a log to a verdict, with no tool running for real', () => project(asy
   assert.match(shorn(['learn', 'logs.jsonl', 'shop.js']).stderr, /already exists/);
 
   const no = shorn(['slim', 'check.js', '--prove'], 'n\n');
-  assert.match(no.stdout, /free check +search_products at 30 lines loses the answer in 0 of 30 runs[^]*up to 89 pairs, for at most \$1\.00[^]*NOT PROVEN +nothing was run/);
+  assert.match(no.stdout, /run for real if called with something that is not in the log: search_products/);
+  assert.match(no.stdout, /free check +search_products at 30 lines loses the answer in 0 of 30 runs[^]*up to 89 pairs. It stops at \$1\.00[^]*NOT PROVEN +nothing was run/);
 
   writeFileSync(join(dir, 'check.cases.json'), read('check.cases.json').replace('["$1","Armchair"]', '["costs"]'));
   const yes = shorn(['slim', 'check.js', '--prove', '--yes']);
@@ -101,6 +102,21 @@ test('with 40 questions it says so at once, and offers a bigger limit', () => pr
   assert.doesNotMatch(stdout, /testing/);
 }, (log) => log.slice(0, 40)));
 
+test('questions without a value can be filled in later, and saved runs are kept out of git wherever they are', () => project(({ shorn, read, dir }) => {
+  const made = shorn(['learn', 'logs.jsonl', 'shop.js', '--dir', 'mine'], 'y\n'.repeat(10));
+  assert.match(made.stdout, /2 have no number, name or date/);
+  assert.match(read('.gitignore'), /^mine\/$/m);
+  assert.doesNotMatch(read('.gitignore'), /\.shorn/);
+  const cases = JSON.parse(read('check.cases.json'));
+  const empty = cases.filter((c) => !c.must.length);
+  assert.deepEqual([cases.length, empty.length], [120, 2]);
+  writeFileSync(join(dir, 'check.cases.json'), JSON.stringify(cases.map((c) => (c.must.length ? c : { ...c, must: ['sorry'] }))));
+  writeFileSync(join(dir, 'check.slim.json'), '{"tools":{}}');
+  const { stdout } = shorn(['slim', 'check.js', '--prove', '--dir', 'mine'], 'n\n');
+  assert.match(stdout, /up to 90 pairs/);
+  assert.match(stdout, /check\.slim\.json is from an earlier time/);
+}, (log) => log.map((l, i) => (i < 2 ? JSON.stringify({ ...JSON.parse(l), answer: 'Sorry, no idea.' }) : l))));
+
 test('tool names in a log cannot put code into the check file', () => project(({ shorn, read }) => {
   assert.equal(shorn(['learn', 'logs.jsonl', 'shop.js'], 'y\n'.repeat(10)).status, 0);
   const code = read('check.js').split(/[\n\r\u2028\u2029]/).filter((l) => l.includes('process.exit'));
@@ -112,7 +128,8 @@ test('a cases file that was edited wrongly is refused', () => {
   const file = join(dir, 'c.json');
   const load = (cases) => (writeFileSync(file, JSON.stringify(cases)), learned(file));
   try {
-    assert.throws(() => load([{ input: 'a', must: [], set: 'prove' }]), /must look like/);
+    assert.deepEqual(load([{ input: 'a', must: [], set: 'prove' }, { input: 'b', must: ['1'], set: 'prove' }]).cases.map((c) => c.input), ['b'], 'not filled in, so not used');
+    assert.throws(() => load([{ input: 'a', set: 'prove' }]), /must look like/);
     assert.throws(() => load([{ input: 'a', must: ['1'], set: 'both' }]), /must look like/);
     assert.throws(() => load([{ input: 'a', must: ['1'], set: 'prove' }, { input: 'a', must: ['1'], set: 'choose' }]), /twice/);
     const { pass } = load([{ input: 'a', must: ['1', 'Ann'], set: 'prove' }]);

@@ -91,7 +91,7 @@ and `unwrapped` in the report. They are left out when empty.
 tool's arguments stay, in their original order, and rare words count for more. JSON stays valid and objects keep their
 fields. Results under 200 characters are never cut, nor are results where no word matches. A short page or list has nothing to cut.
 Shortened text ends with a line like `[120 of 150 lines were left out. Other search words may find them.]`, so an agent that
-picks its own tools can search again. Lists and JSON get no such line, because your code may read them.
+picks its own tools can search again. Lists that lose items get no such line, and JSON stays valid. A long text inside JSON does get one.
 
 **How it is tested.** The original agent runs `--times` times per input (default 5). Then each tool, biggest results
 first, is tried with 30 and 100 lines or items, and the first size that passes on every input is kept. One miss is
@@ -133,17 +133,19 @@ To set a size by hand, edit the file: `{ "tools": { "search": { "keep": 30 } } }
 - `input` is what your agent is called with. A tool's `name` must be the one you give `tool()`, and its `input` the list of arguments.
   If they differ, the saved result is not found and the tool runs for real.
 - `tools` and `ok` can be left out. Runs with `"ok": false` are skipped, and so are broken lines and runs without an answer. It tells you how many.
-- When a question is in the log more than once, the last answer counts.
+- When a question is in the log more than once, the last answer with a value from a tool counts.
 
 **What a good answer is.** An answer passes when it contains every number, name and date that the saved answer took from a tool, however
-it is written: $1,200.00 is 1200, and May 5 is 5 May. Questions without such a value are left out. You confirm ten examples. "No" leaves that
+it is written: $1,200.00 is 1200, and May 5 is 5 May. Questions without such a value are not used, but are in
+`check.cases.json` with an empty `must`, for you to fill in. You confirm ten examples. "No" leaves that
 question out, "edit" lets you type what the answer must contain, and "skip" leaves it as it is. Nothing is written before the last one.
-To change more, edit `check.cases.json`, or export your own `pass(answer, question)` from `check.js`.
+To change more, edit `check.cases.json`, or take `pass` out of the line with `learned` in `check.js` and export your own `pass(answer, question)`.
 
-**Two sets.** A quarter of the questions is for choosing cuts, and the rest is for proving them, so a cut is never tested on
+**Two sets.** Up to a quarter of the questions is for choosing cuts, and the rest is for proving them, so a cut is never tested on
 questions it was chosen with. The split is random, but always the same for the same questions. The other commands use only the first set.
 
-The tool results are saved in `.shorn/` like recorded runs. Both files hold what your users asked, so they are added to `.gitignore`.
+The tool results are saved in `.shorn/` like recorded runs. That folder, the cases file and the log hold what your users asked, so they are
+added to `.gitignore`.
 
 ## Proving a cut
 
@@ -159,24 +161,30 @@ The tool results are saved in `.shorn/` like recorded runs. Both files hold what
 | `WORSE` | the cut agent gives fewer good answers. It cuts less, and tries once more on new questions if enough are left |
 | `NOT PROVEN` | the questions or the money ran out, a model call failed, or the original agent fails too often to compare with |
 
+**Tools.** They answer from the saved runs. One that is called with something else runs for real, and it tells you which before it asks. Tools in
+`freeze` never run, and must be wrapped with `tool()`: otherwise it stops before the first run.
+
 **What SAFE does not promise**
 
+- It is for one proof. The same questions are used each time, so trying again until it says SAFE proves nothing. After a change, learn from a new log.
+- Frozen tools give their saved result whatever they are asked. If only the cut agent asks for something that is not in the saved run, that
+  counts as a wrong answer. If both do, as when the model writes an email, nobody looks at what it wrote.
 - It is about questions like the ones in your log. It says nothing about new kinds of questions.
 - A bad answer that still contains the right number passes. So does a wrong saved answer that you did not notice.
 - A drop of less than the limit is possible. Use `--limit 5` for a stricter one. That needs more questions and about twice the pairs.
 - About 1 in 20 cuts that really are as bad as the limit can still be called SAFE. For worse ones it is far less.
 
-**How many questions.** 10 points takes at least 83 pairs, so about 110 questions in the log. 5 points takes 157 pairs, and 20 points 47. It stops
+**How many questions.** 10 points takes at least 83 pairs, so about 110 questions in the log. 5 points takes at least 157 pairs, and 20 points 47. That is
+when hardly any run fails: with an agent that is right 95% of the time, 5 points takes about 290. It stops
 after about 2.4 times that many: 200 pairs for 10 points.
 
-**What it costs.** It shows the most it will spend, and asks. That is what the recorded runs cost times the number of runs, or $1 for
-runs from a log, which hold no cost. `--max-cost` sets it. If the first pairs show that the money is not enough, it stops and says how much is.
+**What it costs.** It shows where it will stop, and asks. That is what the recorded runs cost times the number of runs, or $1 for
+runs from a log, which hold no cost. `--max-cost` sets it. Only a run that costs more than every run before it can go over. If the first pairs show that the money is not enough, it stops and says how much is.
 Models without a known price are not counted: [set one](#your-plans-and-costs) first.
 
-Four runs go at the same time. Use `--parallel 1` if your agent keeps something in memory between questions. The verdict does not depend on it.
+Four runs go at the same time. Use `--parallel 1` if your agent keeps something in memory between questions. The verdict does not depend on it, unless the money runs out.
 
-Options: `--limit points`, `--parallel n`, `--yes`, `--off`, `--max-cost usd`, `--json` (with `--yes`). In code:
-`prove(agent, { cases, pass, freeze, off, limit, parallel, maxCost, confirm })`, with `limit: 0.1` for 10 points.
+Options: `--limit points`, `--parallel n`, `--yes`, `--off`, `--max-cost usd`, `--json` (with `--yes`).
 
 ## Facts
 

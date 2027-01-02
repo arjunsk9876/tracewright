@@ -196,7 +196,9 @@ async function loadCheck(file) {
   const mod = await import(pathToFileURL(resolve(file)));
   if (typeof mod.agent !== 'function' || typeof mod.pass !== 'function') throw new Error(`${file} must export agent() and pass()`);
   if (unfinished(mod.inputs)) throw new Error(`${file} still has TODO in its questions: fill those in first`);
-  return { ...mod, name: mod.name ?? basename(file).replace(/\.[^.]+$/, '') };
+  // A file can have something else called cases. Those from `shorn learn` all say which set they are in.
+  const cases = Array.isArray(mod.cases) && mod.cases.every((c) => c?.set) ? mod.cases : undefined;
+  return { ...mod, cases, name: mod.name ?? basename(file).replace(/\.[^.]+$/, '') };
 }
 
 async function record(dir, [file, ...inputs]) {
@@ -463,8 +465,9 @@ async function runProve(dir, file, flags) {
         row('WORSE', `cutting less and trying once more, on new questions: ${Object.entries(s.rules.tools).map(([name, rule]) => `${clean(name)} ${ruleText(rule)}`).join(', ')}`);
       } else if (s.pairs % 20 === 0) row('', `${s.pairs} pairs done`);
     },
-    confirm: async ({ pairs, maxCost }) => {
-      row('testing', `up to ${pairs} pairs, for at most ${usd(maxCost)}. Models without a known price are not counted`);
+    confirm: async ({ pairs, maxCost, live }) => {
+      if (live.length) row('careful', `these tools run for real if called with something that is not in the log: ${clean(live.join(', '))}\n${' '.repeat(12)}If one of them sends, pays, saves or deletes something, say no and list it in freeze`);
+      row('testing', `up to ${pairs} pairs. It stops at ${usd(maxCost)}, but models without a known price are not counted`);
       if (flags.yes) return true;
       const { ask, close } = typing();
       const answer = await ask(`${' '.repeat(12)}Continue? [y/n] `);
@@ -497,7 +500,10 @@ async function runProve(dir, file, flags) {
   if (good) {
     printSwitchedOff(report.rules);
     console.log(`\nsaved to ${shown}. ${howToUse(shown)}`);
-  } else if (report.verdict === 'SAFE') console.log('\nit did not use fewer tokens, so nothing was saved');
+  } else {
+    if (report.verdict === 'SAFE') console.log('\nit did not use fewer tokens, so nothing was saved');
+    if (existsSync(path)) console.log(`\n${shown} is from an earlier time, and was not proven now. Delete it if your app should not use it`);
+  }
 }
 
 // Always said: an answer can pass without a tool that saves or sends something.
@@ -648,7 +654,7 @@ async function confirmCases(cases) {
   const typed = new Map();
   try {
     for (const [i, c] of some.entries()) {
-      console.log(`\nIs this answer right?  (${i + 1} of ${some.length})\n  Q: ${short(c.input)}\n  A: ${short(c.answer)}\n  must contain: ${clean(c.must.join(' | ')) || 'nothing found, so it is left out unless you edit it'}`);
+      console.log(`\nIs this answer right?  (${i + 1} of ${some.length})\n  Q: ${short(c.input)}\n  A: ${short(c.answer)}\n  must contain: ${clean(c.must.join(' | ')) || 'nothing found, so it is not used unless you edit it'}`);
       let reply = '';
       while (!/^[ynes]$/i.test(reply)) reply = await next('  [y] yes   [n] wrong answer   [e] edit   [s] skip  ');
       if (/n/i.test(reply)) out.add(c);
@@ -661,7 +667,18 @@ async function confirmCases(cases) {
     close();
   }
   if (out.size) console.log(`\n${out.size} of these ${some.length} answers were wrong, so expect some among the others too. Mark those with "ok": false in the log`);
-  return cases.filter((c) => !out.has(c)).map((c) => ({ ...c, must: typed.get(c) ?? c.must })).filter((c) => c.must.length);
+  return cases.filter((c) => !out.has(c)).map((c) => ({ ...c, must: typed.get(c) ?? c.must }));
+}
+
+/** These hold what users asked, so keep them out of git. */
+function keepPrivate(paths) {
+  const near = paths.map((p) => `${relative(process.cwd(), p).replaceAll('\\', '/')}${p === paths[0] ? '/' : ''}`).filter((p) => !p.startsWith('..'));
+  if (!existsSync('.git') && !existsSync('.gitignore')) return console.log(`${near.join(', ')} hold what your users asked: keep them out of git`);
+  const old = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
+  const add = near.filter((line) => !old.split(/\r?\n/).includes(line));
+  if (!add.length) return;
+  appendFileSync('.gitignore', `${old && !old.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
+  console.log(`added to .gitignore, because they hold what your users asked: ${add.join(', ')}`);
 }
 
 async function runLearn(dir, [logFile, agentFile]) {
@@ -677,23 +694,20 @@ async function runLearn(dir, [logFile, agentFile]) {
   const made = prepare({ agentFile, cases: casesName, tools });
   const found = casesFrom(runs);
   const empty = found.filter((c) => !c.must.length).length;
-  console.log(`${found.length} different questions${empty ? `, ${empty} with no number, name or date from a tool in the answer` : ''}`);
+  console.log(`${found.length} different questions${empty ? `. ${empty} have no number, name or date from a tool in the answer, so they are not used until you fill in what it must contain` : ''}`);
 
   const cases = split(await confirmCases(found));
-  if (!cases.length) throw new Error('no questions left, so nothing was written');
+  const usable = cases.filter((c) => c.must.length);
+  if (!usable.length) throw new Error('no questions left, so nothing was written');
+  console.log('');
+  keepPrivate([dir, resolve(casesName), resolve(logFile)]);
   for (const c of cases) await saveRun(dir, basename(made.file).replace(/\.[^.]+$/, ''), c);
   writeFileSync(casesName, casesFile(cases), { flag: 'wx' });
   made.write();
-  const proving = cases.filter((c) => c.set === 'prove').length;
-  console.log(`\nwrote ${made.file} and ${casesName}: ${cases.length - proving} questions to choose cuts, ${proving} to prove them`);
+  const proving = usable.filter((c) => c.set === 'prove').length;
+  console.log(`wrote ${made.file} and ${casesName}: ${usable.length - proving} questions to choose cuts, ${proving} to prove them`);
   const needed = pairsNeeded(0.1);
   if (proving < needed) console.log(`that is too few to prove a cut with the usual limit of 10 points, which takes ${needed}`);
-  if (existsSync('.git') || existsSync('.gitignore')) {
-    const old = existsSync('.gitignore') ? readFileSync('.gitignore', 'utf8') : '';
-    const add = ['.shorn/', casesName].filter((line) => !old.split(/\r?\n/).includes(line));
-    if (add.length) appendFileSync('.gitignore', `${old && !old.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`);
-    if (add.length) console.log(`added ${add.join(' and ')} to .gitignore: they hold what your users asked`);
-  } else console.log(`${casesName} and .shorn/ hold what your users asked: keep them out of git`);
   printNext(agentFile, made, [
     `in ${made.file}, list tools that send, pay, save or delete something in freeze. Your log has: ${tools.join(', ') || 'no tools'}`,
     `shorn slim ${made.file} --prove`,

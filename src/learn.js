@@ -50,11 +50,16 @@ export function casesFrom(runs) {
 
 const inRandomOrder = (cases) => cases.map((c) => [hash(keyOf(c.input)), c]).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, c]) => c);
 
-/** Marks a quarter of the questions for choosing cuts, or fewer if proving them would then lack questions. */
-export function split(cases) {
+/**
+ * Marks a quarter of the questions for choosing cuts, or fewer if proving them would then lack questions.
+ * Questions with an empty `must` come last: they are not used until someone fills it in.
+ */
+export function split(all) {
+  const cases = all.filter((c) => c.must?.length !== 0);
   const spare = cases.length - pairsNeeded(0.1);
   const choose = Math.min(Math.round(cases.length / 4), Math.max(10, spare));
-  return inRandomOrder(cases).map((c, i) => ({ ...c, set: i < choose ? 'choose' : 'prove' }));
+  return [...inRandomOrder(cases).map((c, i) => ({ ...c, set: i < choose ? 'choose' : 'prove' })),
+    ...inRandomOrder(all.filter((c) => !cases.includes(c))).map((c) => ({ ...c, set: 'prove' }))];
 }
 
 /** Saves a run from a log as if it was recorded here, so its tool results can answer for the tools. Returns its id. */
@@ -76,13 +81,14 @@ export const casesFile = (cases) => `[\n${cases.map(({ input, must, set }) => ` 
 
 /**
  * What a check file made by `shorn learn` exports: { cases, inputs, pass }. An answer passes when it contains everything
- * in `must`. `inputs` are the questions for choosing cuts: the others are kept for `shorn slim --prove`.
+ * in `must`; questions where that is empty are left out. `inputs` are the questions for choosing cuts: the others are kept for `shorn slim --prove`.
  */
 export function learned(file) {
-  const cases = JSON.parse(readFileSync(file, 'utf8'));
-  if (!Array.isArray(cases) || !cases.every((c) => Array.isArray(c?.must) && c.must.length && c.must.every((m) => typeof m === 'string' && m) && ['choose', 'prove'].includes(c.set))) {
+  const all = JSON.parse(readFileSync(file, 'utf8'));
+  if (!Array.isArray(all) || !all.every((c) => Array.isArray(c?.must) && c.must.every((m) => typeof m === 'string' && m) && ['choose', 'prove'].includes(c.set))) {
     throw new Error('shorn: each question must look like { "input": "...", "must": ["20"], "set": "choose" }, where set is choose or prove');
   }
+  const cases = all.filter((c) => c.must.length);
   const must = new Map(cases.map((c) => [keyOf(c.input), c.must]));
   if (must.size < cases.length) throw new Error('shorn: a question is in the cases file twice');
   return {

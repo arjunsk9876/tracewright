@@ -198,7 +198,9 @@ agent answer the same questions side by side until it is clear. It asks before i
 
 ```
 free check  search_products at 30 lines loses the answer in 0 of 30 runs
-testing     up to 90 pairs, for at most $1.00. Models without a known price are not counted
+careful     these tools run for real if called with something that is not in the log: search_products
+            If one of them sends, pays, saves or deletes something, say no and list it in freeze
+testing     up to 90 pairs. It stops at $1.00, but models without a known price are not counted
             Continue? [y/n] y
 
 SAFE        55% fewer tokens
@@ -207,7 +209,7 @@ SAFE        55% fewer tokens
 ```
 
 The other answers are `WORSE` and `NOT PROVEN`. [What SAFE promises, and what it does not](docs/reference.md#proving-a-cut).
-Your logs stay on your machine: only your agent's own model sees the questions.
+Your logs stay on your machine: only your own agent, its model and its tools see the questions.
 
 ## Is it using your tools, or its memory?
 

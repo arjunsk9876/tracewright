@@ -13,7 +13,6 @@ export { blame, flaky, prune } from './blame.js';
 export { check } from './check.js';
 export { slim } from './slim.js';
 export { facts } from './facts.js';
-export { prove } from './prove.js';
 export { learned } from './learn.js';
 
 const als = new AsyncLocalStorage();

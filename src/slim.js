@@ -40,7 +40,7 @@ function best(parts, texts, asked, keep, neighbours) {
 /**
  * Shorten a tool result to the lines and list items that best match what the tool was asked for.
  * The shape stays the same. Where nothing matches, nothing is cut: there is no telling what matters.
- * Shortened text ends with a line that says so, for an agent that can search again. Lists and JSON get none: code may read those.
+ * Shortened text ends with a line that says so, for an agent that can search again. Shortened lists get none: code may read those.
  */
 export function shorten(value, args, keep, { note = true } = {}) {
   const asked = wordsOf(textsIn(args).join(' '));

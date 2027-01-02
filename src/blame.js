@@ -33,9 +33,9 @@ export function createMeter({ maxCost, maxReruns }) {
     unpriced: 0,
     running: 0,
     dearest: 0, // the most one run has cost
-    /** Before every rerun. Runs still going count as the dearest one so far, so together they stay under the limit too. */
+    /** Before every rerun. This one and those still going count as the dearest one so far, so together they stay under the limit. */
     start() {
-      if (this.spent + this.running * this.dearest >= maxCost) throw new LimitReached(`stopped at the $${maxCost} spending limit`);
+      if (this.spent >= maxCost || this.spent + (this.running + 1) * this.dearest > maxCost) throw new LimitReached(`stopped at the $${maxCost} spending limit`);
       if (this.reruns >= maxReruns) throw new LimitReached(`stopped after ${maxReruns} reruns`);
       this.reruns++;
       this.running++;
